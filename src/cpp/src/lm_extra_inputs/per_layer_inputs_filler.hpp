@@ -6,35 +6,35 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <utility>
+#include <vector>
 
 #include <openvino/runtime/tensor.hpp>
 
+#include "lm_extra_inputs/extra_input_filler.hpp"
 #include "sequence_group.hpp"
 
 namespace ov::genai {
 
-/**
- * @brief Per-forward-call context for per-layer embedding inputs (e.g. Gemma4).
- */
-struct PerLayerInputsContext {
-    size_t num_hidden_layers = 0;
-    size_t hidden_size = 0;
-    size_t per_token_size = 0; // num_hidden_layers * hidden_size
+// Fills per_layer_inputs (e.g. Gemma4): prompt rows come from the group, generated rows from the callback.
+class PerLayerInputsFiller : public ExtraInputFiller {
+public:
+    explicit PerLayerInputsFiller(std::function<ov::Tensor(const ov::Tensor&)> callback)
+        : m_embeds_callback(std::move(callback)) {}
 
-    std::function<ov::Tensor(const ov::Tensor& input_ids)> embeds_callback;
+    std::vector<ExtraInputTensorDesc> plan(const std::vector<SequenceGroup::CPtr>& scheduled_groups,
+                                           size_t total_num_tokens) override {
+        m_per_layer_inputs = {};
+        m_filled_tokens_offset = 0;
+        m_per_token_size = 0;
 
-    size_t filled_tokens_offset = 0;
-    bool has_per_layer_inputs = false;
-
-    void init(
-        const ov::Tensor& initial_per_layer_inputs,
-        const std::function<ov::Tensor(const ov::Tensor&)>& per_layer_embeddings_callback
-    ) {
+        // Only the first scheduled group decides presence and dimensions.
+        const ov::Tensor& initial_per_layer_inputs = scheduled_groups[0]->get_per_layer_inputs();
         if (!initial_per_layer_inputs) {
-            return;
+            return {};
         }
 
-        OPENVINO_ASSERT(per_layer_embeddings_callback,
+        OPENVINO_ASSERT(m_embeds_callback,
             "per_layer_embeddings_callback is not set while per_layer_inputs is provided");
         OPENVINO_ASSERT(initial_per_layer_inputs.get_element_type() == ov::element::f32,
             "per_layer_inputs must have element type f32");
@@ -44,24 +44,25 @@ struct PerLayerInputsContext {
         OPENVINO_ASSERT(initial_per_layer_inputs_shape.size() == 4 && initial_per_layer_inputs_shape[0] == 1,
             "initial_per_layer_inputs must have shape [1, tokens, num_hidden_layers, hidden_size]");
 
-        num_hidden_layers = initial_per_layer_inputs_shape.at(2);
-        hidden_size = initial_per_layer_inputs_shape.at(3);
-        per_token_size = num_hidden_layers * hidden_size;
-        embeds_callback = per_layer_embeddings_callback;
-        has_per_layer_inputs = true;
+        const size_t num_hidden_layers = initial_per_layer_inputs_shape.at(2);
+        const size_t hidden_size = initial_per_layer_inputs_shape.at(3);
+        m_per_token_size = num_hidden_layers * hidden_size;
+        // PA model expects [total_num_tokens, 1, num_hidden_layers, hidden_size] input shape
+        return {{"per_layer_inputs", {total_num_tokens, 1, num_hidden_layers, hidden_size}, ov::element::f32}};
     }
 
-    void fill_per_layer_inputs(
-        ov::Tensor& per_layer_inputs,
-        const SequenceGroup::CPtr& sequence_group,
-        Sequence::CPtr sequence
-    ) {
+    void bind(std::vector<ov::Tensor> tensors) override {
+        OPENVINO_ASSERT(tensors.size() == 1, "PerLayerInputsFiller expects 1 tensor, got ", tensors.size());
+        m_per_layer_inputs = tensors[0];
+    }
+
+    void fill(const SequenceGroup::CPtr& sequence_group, const Sequence::CPtr& sequence) override {
         const size_t num_scheduled_tokens = sequence_group->get_num_scheduled_tokens();
         const size_t num_processed_tokens = sequence_group->get_num_processed_tokens();
         const size_t prompt_len = sequence_group->get_prompt_len();
 
-        float* dst = per_layer_inputs.data<float>() + filled_tokens_offset * per_token_size;
-        const size_t bytes_to_copy = num_scheduled_tokens * per_token_size * sizeof(float);
+        float* dst = m_per_layer_inputs.data<float>() + m_filled_tokens_offset * m_per_token_size;
+        const size_t bytes_to_copy = num_scheduled_tokens * m_per_token_size * sizeof(float);
 
         // Initial per_layer_inputs and per_layer_inputs_callback output have shape [1, total_num_tokens, num_hidden_layers, hidden_size].
         // PA model expects [total_num_tokens, 1, num_hidden_layers, hidden_size] input shape.
@@ -71,9 +72,9 @@ struct PerLayerInputsContext {
             OPENVINO_ASSERT(initial_per_layer_inputs, "per_layer_inputs not stored for sequence group in prompt phase");
             OPENVINO_ASSERT(initial_per_layer_inputs.get_element_type() == ov::element::f32,
                 "per_layer_inputs must have element type f32");
-            OPENVINO_ASSERT(initial_per_layer_inputs.get_size() >= (num_processed_tokens + num_scheduled_tokens) * per_token_size,
+            OPENVINO_ASSERT(initial_per_layer_inputs.get_size() >= (num_processed_tokens + num_scheduled_tokens) * m_per_token_size,
                 "stored per_layer_inputs is smaller than required scheduled window");
-            const float* src = initial_per_layer_inputs.data<const float>() + num_processed_tokens * per_token_size;
+            const float* src = initial_per_layer_inputs.data<const float>() + num_processed_tokens * m_per_token_size;
             std::memcpy(dst, src, bytes_to_copy);
         } else {
             // generation phase: call callback to get per-layer embeddings
@@ -83,17 +84,24 @@ struct PerLayerInputsContext {
             for (size_t i = 0; i < num_scheduled_tokens; ++i) {
                 input_ids_data[i] = generated_ids[num_processed_tokens + i - prompt_len];
             }
-            const ov::Tensor per_layer_embeds = embeds_callback(input_ids);
+            const ov::Tensor per_layer_embeds = m_embeds_callback(input_ids);
             OPENVINO_ASSERT(per_layer_embeds.get_element_type() == ov::element::f32,
                 "per_layer_embeddings_callback must return a tensor with element type f32");
-             OPENVINO_ASSERT(per_layer_embeds.get_size() >= num_scheduled_tokens * per_token_size,
+             OPENVINO_ASSERT(per_layer_embeds.get_size() >= num_scheduled_tokens * m_per_token_size,
                 "per-layer embeddings tensor is smaller than required scheduled window");
             const float* src = per_layer_embeds.data<const float>();
             std::memcpy(dst, src, bytes_to_copy);
         }
 
-        filled_tokens_offset += num_scheduled_tokens;
+        m_filled_tokens_offset += num_scheduled_tokens;
     }
+
+private:
+    std::function<ov::Tensor(const ov::Tensor& input_ids)> m_embeds_callback;
+
+    ov::Tensor m_per_layer_inputs;
+    size_t m_filled_tokens_offset = 0;
+    size_t m_per_token_size = 0;  // num_hidden_layers * hidden_size
 };
 
 }  // namespace ov::genai
