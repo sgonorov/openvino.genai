@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <numeric>
@@ -520,9 +521,9 @@ TEST(TestModelRunnerHiddenStateExport, policy_window_exports_only_its_request) {
     EXPECT_EQ(policy_calls, 4);
 }
 
-TEST(TestModelRunnerHiddenStateExport, runner_flag_exports_when_policy_says_none) {
+TEST(TestModelRunnerHiddenStateExport, runner_flag_exports_window_when_policy_says_none) {
     ov::Core core;
-    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+    ModelRunner runner(core.compile_model(create_dummy_intermediate_hidden_state_model(), "CPU").create_infer_request(),
                        /*block_size=*/4,
                        /*num_decoder_layers=*/1);
     runner.enable_hidden_state_export(true);
@@ -542,7 +543,9 @@ TEST(TestModelRunnerHiddenStateExport, runner_flag_exports_when_policy_says_none
     EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
     EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{4, 5, 6}));
     EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 0);
-    EXPECT_TRUE(runner.is_hidden_state_export_enabled());
+    // The flag means Window, so a model with an intermediate output still keeps no per-token rows.
+    EXPECT_TRUE(first_sequence->get_all_intermediate_hidden_states().empty());
+    EXPECT_TRUE(second_sequence->get_all_intermediate_hidden_states().empty());
 }
 
 TEST(TestModelRunnerHiddenStateExport, policy_accumulate_fills_intermediate_rows_of_its_request) {
@@ -558,9 +561,6 @@ TEST(TestModelRunnerHiddenStateExport, policy_accumulate_fills_intermediate_rows
     auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
     const auto first_sequence = first->get_running_sequences()[0];
     const auto second_sequence = second->get_running_sequences()[0];
-    // Both sequences accept intermediate rows as add_request sets them up, so only the policy tells them apart.
-    first_sequence->set_accumulate_hidden_states(true);
-    second_sequence->set_accumulate_hidden_states(true);
     auto intermediate_values = [](const Sequence::Ptr& sequence) {
         std::vector<float> values;
         for (const ov::Tensor& row : sequence->get_all_intermediate_hidden_states()) {
@@ -622,8 +622,6 @@ TEST(TestModelRunnerHiddenStateExport, policy_none_for_every_request_exports_not
     auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
     const auto first_sequence = first->get_running_sequences()[0];
     const auto second_sequence = second->get_running_sequences()[0];
-    first_sequence->set_accumulate_hidden_states(true);
-    second_sequence->set_accumulate_hidden_states(true);
     first->schedule_tokens(3);
     second->schedule_tokens(3);
     forward_scheduled(runner, {first, second});
@@ -665,6 +663,49 @@ TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows_under
     EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
     EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
     EXPECT_EQ(policy_calls, 3);
+}
+
+TEST(TestModelRunnerHiddenStateExport, policy_none_after_window_drops_stale_rows) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    HiddenStateExport answer = HiddenStateExport::Window;
+    runner.set_hidden_state_export_policy([&answer](const SequenceGroup&) {
+        return answer;
+    });
+    auto group = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    const auto sequence = group->get_running_sequences()[0];
+    group->schedule_tokens(3);
+    forward_scheduled(runner, {group});
+    ASSERT_EQ(tensor_values<float>(sequence->get_hidden_state()), (std::vector<float>{1, 2, 3}));
+
+    // The old view points into the output buffer this forward writes again.
+    answer = HiddenStateExport::None;
+    sequence->append_token(7, 0.0f);
+    group->schedule_tokens(1);
+    forward_scheduled(runner, {group});
+
+    EXPECT_FALSE(sequence->get_hidden_state());
+}
+
+TEST(TestModelRunnerHiddenStateExport, export_without_hidden_state_output_names_the_problem) {
+    auto model = create_dummy_hidden_state_export_model();
+    model->outputs()[1].get_tensor().set_names({"decoder_output"});
+    ov::Core core;
+    ModelRunner runner(core.compile_model(model, "CPU").create_infer_request(), /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    runner.set_hidden_state_export_policy([](const SequenceGroup&) {
+        return HiddenStateExport::Window;
+    });
+    auto group = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    group->schedule_tokens(3);
+
+    const auto forward_group = [&runner, &group] {
+        forward_scheduled(runner, {group});
+    };
+    EXPECT_THAT(forward_group,
+                testing::ThrowsMessage<ov::Exception>(testing::HasSubstr("no output to export them from")));
 }
 
 namespace {
