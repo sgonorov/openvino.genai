@@ -150,6 +150,8 @@ protected:
     std::shared_ptr<IStepHook> _install_omni_streamer_hook();
     /// Lets m_model_runner ask per request what to export; the rule reads m_step_hook on every call.
     void _install_hidden_state_export_policy();
+    /// What m_model_runner exports for request: Accumulate for return_omni_outputs, else the step hook's answer.
+    HiddenStateExport _hidden_state_export_of(const SequenceGroup& request) const;
     void _step();
 
     virtual void drop_requests();
@@ -227,7 +229,7 @@ public:
         if (!m_scheduler->get_config().enable_prefix_caching) {
             return;
         }
-        if (m_hidden_state_cache && group->get_sampling_parameters().return_omni_outputs) {
+        if (m_hidden_state_cache && _hidden_state_export_of(*group) == HiddenStateExport::Accumulate) {
             _restore_prefix_with_hidden_states(group);
         } else {
             m_scheduler->restore_cached_blocks(group);
@@ -241,7 +243,7 @@ public:
     void step() override;
 
     /// @brief Installs write-once step work, which supplies all embeddings and position ids without an inputs embedder.
-    /// Exports "hidden_states", else "last_hidden_state"; throws if installed twice or neither output exists.
+    /// Prefers "hidden_states" to "last_hidden_state"; throws if a hook exists, requests are queued or neither exists.
     void set_step_hook(std::shared_ptr<IStepHook> hook);
 
     /// @brief The token embedding of a model with embedding inputs, else null.

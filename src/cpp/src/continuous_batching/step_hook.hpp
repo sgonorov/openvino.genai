@@ -68,16 +68,16 @@ public:
         StepRequestInputs& request,
         const std::shared_ptr<StepRequestPayload>& payload) = 0;
 
-    /// @brief Once per removed request with state, on the step thread or under the queue lock; for FAILED only a
-    /// non-throwing release (abandon()) may run. A throw fails it, or the step for FAILED or a FINISHED/IGNORED handle.
+    /// @brief Once per removed stateful request (FINISHED, IGNORED, STOP, CANCEL; FAILED: abandon() only), on the step
+    /// thread or under the queue lock. A throw fails the request, or the step for FAILED or a FINISHED/IGNORED handle.
     virtual void after_remove_request(StepRequestState& state, GenerationStatus status) = 0;
 
     /// @brief After sampling, before handles are notified: one outcome per request, in order. requests have state,
     /// sampled in this step and have exactly one sequence, get_sequences().front(), which may have finished.
     virtual std::vector<RequestOutcome> after_sampling(const std::vector<SequenceGroup::Ptr>& requests) = 0;
 
-    /// @brief May be asked in every forward for each scheduled request with state; must be cheap and not change it.
-    /// The default exports rows only in a step where the request samples.
+    /// @brief Asked per forward and once at add time per request with state; must be cheap and not change it.
+    /// get_hidden_state() is valid only in a step where the request exported; answer Accumulate from the first forward.
     virtual HiddenStateExport hidden_state_export(const SequenceGroup& request) const {
         return request.requires_sampling() ? HiddenStateExport::Window : HiddenStateExport::None;
     }

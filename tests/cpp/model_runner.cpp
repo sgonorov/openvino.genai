@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <functional>
 #include <numeric>
 
 #include "openvino/runtime/core.hpp"
@@ -355,8 +356,10 @@ TEST(TestModelRunnerDFlashDraft, batched_windows_use_their_own_rows) {
 
 namespace {
 
-// A target that exports the id of every scheduled token as its hidden row.
-std::shared_ptr<ov::Model> create_dummy_hidden_state_export_model() {
+// The 7 paged-attention inputs and a constant "logits" output; make_hidden_outputs maps the f32 token ids of
+// input_ids to the hidden-state outputs.
+std::shared_ptr<ov::Model> create_token_id_model(
+    const std::function<ov::OutputVector(const ov::Output<ov::Node>&)>& make_hidden_outputs) {
     ov::ParameterVector params;
     auto add_input = [&](const std::string& name, const ov::element::Type& type, const ov::PartialShape& pshape) {
         auto p = std::make_shared<ov::op::v0::Parameter>(type, pshape);
@@ -373,43 +376,38 @@ std::shared_ptr<ov::Model> create_dummy_hidden_state_export_model() {
 
     auto logits = ov::op::v0::Constant::create(ov::element::f32, {1, 1, 8}, {0.0f});
     logits->output(0).get_tensor().set_names({"logits"});
-    auto rows = std::make_shared<ov::op::v0::Convert>(params[0], ov::element::f32);
-    auto hidden = std::make_shared<ov::op::v1::Reshape>(
-        rows, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
-    hidden->output(0).get_tensor().set_names({"last_hidden_state"});
-    return std::make_shared<ov::Model>(ov::OutputVector{logits, hidden}, params);
+    ov::OutputVector outputs{logits};
+    for (const auto& output : make_hidden_outputs(std::make_shared<ov::op::v0::Convert>(params[0], ov::element::f32))) {
+        outputs.push_back(output);
+    }
+    return std::make_shared<ov::Model>(outputs, params);
+}
+
+// One [1, 1] row per token, exported under name.
+ov::Output<ov::Node> make_named_rows(const ov::Output<ov::Node>& values, const std::string& name) {
+    auto rows = std::make_shared<ov::op::v1::Reshape>(
+        values, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
+    rows->output(0).get_tensor().set_names({name});
+    return rows;
+}
+
+// A target that exports the id of every scheduled token as its hidden row.
+std::shared_ptr<ov::Model> create_dummy_hidden_state_export_model() {
+    return create_token_id_model([](const ov::Output<ov::Node>& ids) {
+        return ov::OutputVector{make_named_rows(ids, "last_hidden_state")};
+    });
 }
 
 constexpr float INTERMEDIATE_ROW_OFFSET = 100.0f;
 
 // Exports token ids as "hidden_states" and ids shifted by INTERMEDIATE_ROW_OFFSET as "intermediate_hidden_states".
 std::shared_ptr<ov::Model> create_dummy_intermediate_hidden_state_model() {
-    ov::ParameterVector params;
-    auto add_input = [&](const std::string& name, const ov::element::Type& type, const ov::PartialShape& pshape) {
-        auto p = std::make_shared<ov::op::v0::Parameter>(type, pshape);
-        p->output(0).get_tensor().set_names({name});
-        params.push_back(p);
-    };
-    add_input("input_ids", ov::element::i64, ov::PartialShape::dynamic(1));
-    add_input("position_ids", ov::element::i64, ov::PartialShape::dynamic(1));
-    add_input("past_lens", ov::element::i32, ov::PartialShape::dynamic(1));
-    add_input("subsequence_begins", ov::element::i32, ov::PartialShape::dynamic(1));
-    add_input("block_indices", ov::element::i32, ov::PartialShape::dynamic(1));
-    add_input("block_indices_begins", ov::element::i32, ov::PartialShape::dynamic(1));
-    add_input("max_context_len", ov::element::i32, ov::PartialShape{});
-
-    auto logits = ov::op::v0::Constant::create(ov::element::f32, {1, 1, 8}, {0.0f});
-    logits->output(0).get_tensor().set_names({"logits"});
-    auto ids = std::make_shared<ov::op::v0::Convert>(params[0], ov::element::f32);
-    auto hidden = std::make_shared<ov::op::v1::Reshape>(
-        ids, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
-    hidden->output(0).get_tensor().set_names({"hidden_states"});
-    auto shifted = std::make_shared<ov::op::v1::Add>(
-        ids, ov::op::v0::Constant::create(ov::element::f32, {1}, {INTERMEDIATE_ROW_OFFSET}));
-    auto intermediate = std::make_shared<ov::op::v1::Reshape>(
-        shifted, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
-    intermediate->output(0).get_tensor().set_names({"intermediate_hidden_states"});
-    return std::make_shared<ov::Model>(ov::OutputVector{logits, hidden, intermediate}, params);
+    return create_token_id_model([](const ov::Output<ov::Node>& ids) {
+        auto shifted = std::make_shared<ov::op::v1::Add>(
+            ids, ov::op::v0::Constant::create(ov::element::f32, {1}, {INTERMEDIATE_ROW_OFFSET}));
+        return ov::OutputVector{make_named_rows(ids, "hidden_states"),
+                                make_named_rows(shifted, "intermediate_hidden_states")};
+    });
 }
 
 // Forwards the scheduled groups among `groups` (single-sequence groups only), then advances them as the sampler would.
@@ -706,6 +704,27 @@ TEST(TestModelRunnerHiddenStateExport, export_without_hidden_state_output_names_
     };
     EXPECT_THAT(forward_group,
                 testing::ThrowsMessage<ov::Exception>(testing::HasSubstr("no output to export them from")));
+}
+
+// Without an intermediate output Accumulate must not quietly degrade to Window rows.
+TEST(TestModelRunnerHiddenStateExport, accumulate_without_intermediate_output_names_the_problem) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    runner.set_hidden_state_export_policy([](const SequenceGroup&) {
+        return HiddenStateExport::Accumulate;
+    });
+    auto group = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    const auto sequence = group->get_running_sequences()[0];
+    group->schedule_tokens(3);
+
+    const auto forward_group = [&runner, &group] {
+        forward_scheduled(runner, {group});
+    };
+    EXPECT_THAT(forward_group,
+                testing::ThrowsMessage<ov::Exception>(testing::HasSubstr("no output to export them from")));
+    EXPECT_FALSE(sequence->get_hidden_state());
 }
 
 namespace {
