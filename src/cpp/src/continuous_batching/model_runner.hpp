@@ -19,6 +19,7 @@
 
 #include "continuous_batching/attention_output.hpp"
 #include "continuous_batching/cache/cache_eviction.hpp"
+#include "continuous_batching/hidden_state_export.hpp"
 #include "lm_extra_inputs/extra_input_fillers.hpp"
 
 namespace ov::genai {
@@ -134,6 +135,7 @@ class ModelRunner {
     // Output shape: [1, conversation length, hidden_size].
     EmbeddingsModel::Ptr m_embedding;
     uint8_t m_hidden_state_flags = HS_NONE;
+    HiddenStateExportPolicy m_hidden_state_export_policy;
     // Speculative decoding reads the hidden state of a sequence after a forward that did not run it.
     bool m_preserve_unscheduled_hidden_states = false;
     bool m_mtp_draft_positions = false;
@@ -261,6 +263,10 @@ public:
     void enable_hidden_state_import(bool on)   { on ? m_hidden_state_flags |= HS_IMPORT   : m_hidden_state_flags &= ~HS_IMPORT; }
     void enable_hidden_state_internal(bool on) { on ? m_hidden_state_flags |= HS_INTERNAL : m_hidden_state_flags &= ~HS_INTERNAL; }
     void enable_unscheduled_hidden_state_preservation(bool on) { m_preserve_unscheduled_hidden_states = on; }
+    /// @brief Picks per scheduled request what forward() exports; the HS_EXPORT flag still exports everything.
+    void set_hidden_state_export_policy(HiddenStateExportPolicy policy) {
+        m_hidden_state_export_policy = std::move(policy);
+    }
 
     // MTP draft uses rank-1 sequential positions instead of VLM M-RoPE positions.
     void enable_mtp_draft_positions(bool on) { m_mtp_draft_positions = on && !m_has_mrope_position_ids; }
@@ -359,9 +365,13 @@ public:
 
 
         // compute aggregated values
+        std::vector<HiddenStateExport> hidden_state_exports(num_sequence_groups, HiddenStateExport::None);
+        bool any_hidden_state_export = false;
         for (size_t i = 0; i < num_sequence_groups; ++i) {
             size_t seq_group_id = scheduler_output.m_scheduled_sequence_groups_ids[i];
             SequenceGroup::CPtr sequence_group = sequence_groups[seq_group_id];
+            hidden_state_exports[i] = _hidden_state_export_of(*sequence_group);
+            any_hidden_state_export |= hidden_state_exports[i] != HiddenStateExport::None;
             size_t num_sequences = sequence_group->num_running_seqs();
             batch_size_in_sequences += num_sequences;
             total_num_tokens += sequence_group->get_num_scheduled_tokens() * num_sequences;
@@ -512,7 +522,7 @@ public:
                     }
                 }
 
-                if (_is_hs_export()) {
+                if (hidden_state_exports[i] != HiddenStateExport::None) {
                     size_t start_token_idx = current_token_idx;
                     size_t sequence_length = num_scheduled_tokens;
 
@@ -802,7 +812,7 @@ public:
 
         _reset_cache_rotation_coefficients();
 
-        if (_is_hs_export()) {
+        if (any_hidden_state_export) {
             // Use "hidden_states" output only when the model also exports "intermediate_hidden_states"
             // (Qwen3-Omni pattern) or a step hook asked for it (LFM3-Omni). Otherwise prefer "last_hidden_state"
             // to preserve existing behavior for speculative decoding and other models.
@@ -820,6 +830,9 @@ public:
             }
 
             for (size_t i = 0; i < num_sequence_groups; ++i) {
+                if (hidden_state_exports[i] == HiddenStateExport::None) {
+                    continue;
+                }
                 size_t seq_group_id = scheduler_output.m_scheduled_sequence_groups_ids[i];
                 SequenceGroup::Ptr sequence_group = sequence_groups[seq_group_id];
                 std::vector<Sequence::Ptr> running_sequences = sequence_group->get_running_sequences();
@@ -828,7 +841,8 @@ public:
                     sequence->update_hidden_state(
                         _get_hidden_state(sequence_group->get_request_id(), sequence->get_grouped_id()),
                         sequence_group->get_num_processed_tokens());
-                    if (m_has_intermediate_hidden_states_output) {
+                    if (m_has_intermediate_hidden_states_output &&
+                        hidden_state_exports[i] == HiddenStateExport::Accumulate) {
                         auto ihs = _get_intermediate_hidden_state(sequence_group->get_request_id(), sequence->get_grouped_id());
                         if (ihs.get_size() == 0) {
                             continue;
@@ -1023,6 +1037,11 @@ private:
     bool _is_hs_internal() const { return m_hidden_state_flags & HS_INTERNAL; }
     bool _is_hs_export_only() const {
         return (m_hidden_state_flags & (HS_EXPORT | HS_IMPORT | HS_INTERNAL)) == HS_EXPORT;
+    }
+    // HS_EXPORT means Accumulate, so the drafts and Qwen3-Omni keep exporting everything whatever the policy says.
+    HiddenStateExport _hidden_state_export_of(const SequenceGroup& sequence_group) const {
+        const HiddenStateExport by_flag = _is_hs_export() ? HiddenStateExport::Accumulate : HiddenStateExport::None;
+        return m_hidden_state_export_policy ? std::max(by_flag, m_hidden_state_export_policy(sequence_group)) : by_flag;
     }
 
     /**
