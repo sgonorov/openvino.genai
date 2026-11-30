@@ -6,12 +6,14 @@
 #include <numeric>
 
 #include "openvino/runtime/core.hpp"
+#include "openvino/op/add.hpp"
 #include "openvino/op/constant.hpp"
 #include "openvino/op/convert.hpp"
 #include "openvino/op/parameter.hpp"
 #include "openvino/op/reshape.hpp"
 
 #include "visual_language/inputs_embedder.hpp"
+#include "continuous_batching/hidden_state_export.hpp"
 #include "continuous_batching/model_runner.hpp"
 #include "continuous_batching/cache/block_manager.hpp"
 #include "utils.hpp"
@@ -377,6 +379,56 @@ std::shared_ptr<ov::Model> create_dummy_hidden_state_export_model() {
     return std::make_shared<ov::Model>(ov::OutputVector{logits, hidden}, params);
 }
 
+constexpr float INTERMEDIATE_ROW_OFFSET = 100.0f;
+
+// Exports token ids as "hidden_states" and ids shifted by INTERMEDIATE_ROW_OFFSET as "intermediate_hidden_states".
+std::shared_ptr<ov::Model> create_dummy_intermediate_hidden_state_model() {
+    ov::ParameterVector params;
+    auto add_input = [&](const std::string& name, const ov::element::Type& type, const ov::PartialShape& pshape) {
+        auto p = std::make_shared<ov::op::v0::Parameter>(type, pshape);
+        p->output(0).get_tensor().set_names({name});
+        params.push_back(p);
+    };
+    add_input("input_ids", ov::element::i64, ov::PartialShape::dynamic(1));
+    add_input("position_ids", ov::element::i64, ov::PartialShape::dynamic(1));
+    add_input("past_lens", ov::element::i32, ov::PartialShape::dynamic(1));
+    add_input("subsequence_begins", ov::element::i32, ov::PartialShape::dynamic(1));
+    add_input("block_indices", ov::element::i32, ov::PartialShape::dynamic(1));
+    add_input("block_indices_begins", ov::element::i32, ov::PartialShape::dynamic(1));
+    add_input("max_context_len", ov::element::i32, ov::PartialShape{});
+
+    auto logits = ov::op::v0::Constant::create(ov::element::f32, {1, 1, 8}, {0.0f});
+    logits->output(0).get_tensor().set_names({"logits"});
+    auto ids = std::make_shared<ov::op::v0::Convert>(params[0], ov::element::f32);
+    auto hidden = std::make_shared<ov::op::v1::Reshape>(
+        ids, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
+    hidden->output(0).get_tensor().set_names({"hidden_states"});
+    auto shifted = std::make_shared<ov::op::v1::Add>(
+        ids, ov::op::v0::Constant::create(ov::element::f32, {1}, {INTERMEDIATE_ROW_OFFSET}));
+    auto intermediate = std::make_shared<ov::op::v1::Reshape>(
+        shifted, ov::op::v0::Constant::create(ov::element::i64, {3}, {-1, 1, 1}), false);
+    intermediate->output(0).get_tensor().set_names({"intermediate_hidden_states"});
+    return std::make_shared<ov::Model>(ov::OutputVector{logits, hidden, intermediate}, params);
+}
+
+// Forwards the scheduled groups among `groups` (single-sequence groups only), then advances them as the sampler would.
+void forward_scheduled(ModelRunner& runner, const std::vector<SequenceGroup::Ptr>& groups) {
+    ContinuousBatchingScheduler::Output out;
+    for (size_t idx = 0; idx < groups.size(); ++idx) {
+        if (!groups[idx]->is_scheduled()) {
+            continue;
+        }
+        out.m_scheduled_sequence_groups_ids.push_back(idx);
+        out.m_total_num_scheduled_tokens += groups[idx]->get_num_scheduled_tokens();
+        out.set_kv_block_tables(groups[idx]->get_running_sequences()[0]->get_id(),
+                                {BlocksPerLayer{std::make_shared<CacheBlock>(0)}});
+    }
+    std::ignore = runner.forward(groups, out);
+    for (const auto& group : groups) {
+        group->finish_iteration();
+    }
+}
+
 }  // namespace
 
 TEST(TestModelRunnerHiddenStateExport, hidden_states_output_is_found_by_alias) {
@@ -428,6 +480,191 @@ TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows) {
     EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
     EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
     EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
+}
+
+TEST(TestModelRunnerHiddenStateExport, policy_window_exports_only_its_request) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    size_t policy_calls = 0;
+    runner.set_hidden_state_export_policy([&policy_calls](const SequenceGroup& group) {
+        ++policy_calls;
+        return group.get_request_id() == 1 ? HiddenStateExport::Window : HiddenStateExport::None;
+    });
+
+    auto first = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
+    const auto first_sequence = first->get_running_sequences()[0];
+    const auto second_sequence = second->get_running_sequences()[0];
+    first->schedule_tokens(3);
+    second->schedule_tokens(3);
+    forward_scheduled(runner, {first, second});
+
+    // The exporting request comes second, so its rows prove the offset skips a non-exporting group.
+    EXPECT_FALSE(first_sequence->get_hidden_state());
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{4, 5, 6}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 0);
+    // Both loops in forward() read one cached answer, so a stateful policy cannot answer twice per group.
+    EXPECT_EQ(policy_calls, 2);
+
+    first_sequence->append_token(7, 0.0f);
+    second_sequence->append_token(9, 0.0f);
+    first->schedule_tokens(1);
+    second->schedule_tokens(1);
+    forward_scheduled(runner, {first, second});
+
+    EXPECT_FALSE(first_sequence->get_hidden_state());
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
+    EXPECT_EQ(policy_calls, 4);
+}
+
+TEST(TestModelRunnerHiddenStateExport, runner_flag_exports_when_policy_says_none) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    runner.enable_hidden_state_export(true);
+    runner.set_hidden_state_export_policy([](const SequenceGroup&) {
+        return HiddenStateExport::None;
+    });
+
+    auto first = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
+    const auto first_sequence = first->get_running_sequences()[0];
+    const auto second_sequence = second->get_running_sequences()[0];
+    first->schedule_tokens(3);
+    second->schedule_tokens(3);
+    forward_scheduled(runner, {first, second});
+
+    EXPECT_EQ(tensor_values<float>(first_sequence->get_hidden_state()), (std::vector<float>{1, 2, 3}));
+    EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{4, 5, 6}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 0);
+    EXPECT_TRUE(runner.is_hidden_state_export_enabled());
+}
+
+TEST(TestModelRunnerHiddenStateExport, policy_accumulate_fills_intermediate_rows_of_its_request) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_intermediate_hidden_state_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    runner.set_hidden_state_export_policy([](const SequenceGroup& group) {
+        return group.get_request_id() == 0 ? HiddenStateExport::Accumulate : HiddenStateExport::Window;
+    });
+
+    auto first = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
+    const auto first_sequence = first->get_running_sequences()[0];
+    const auto second_sequence = second->get_running_sequences()[0];
+    // Both sequences accept intermediate rows as add_request sets them up, so only the policy tells them apart.
+    first_sequence->set_accumulate_hidden_states(true);
+    second_sequence->set_accumulate_hidden_states(true);
+    auto intermediate_values = [](const Sequence::Ptr& sequence) {
+        std::vector<float> values;
+        for (const ov::Tensor& row : sequence->get_all_intermediate_hidden_states()) {
+            const std::vector<float> row_values = tensor_values<float>(row);
+            values.insert(values.end(), row_values.begin(), row_values.end());
+        }
+        return values;
+    };
+
+    first->schedule_tokens(3);
+    second->schedule_tokens(3);
+    forward_scheduled(runner, {first, second});
+
+    ASSERT_EQ(first_sequence->get_all_intermediate_hidden_states().size(), 3);
+    for (const ov::Tensor& row : first_sequence->get_all_intermediate_hidden_states()) {
+        EXPECT_EQ(row.get_shape(), (ov::Shape{1, 1, 1}));
+    }
+    EXPECT_EQ(intermediate_values(first_sequence),
+              (std::vector<float>{1 + INTERMEDIATE_ROW_OFFSET,
+                                  2 + INTERMEDIATE_ROW_OFFSET,
+                                  3 + INTERMEDIATE_ROW_OFFSET}));
+    EXPECT_TRUE(second_sequence->get_all_intermediate_hidden_states().empty());
+    EXPECT_EQ(tensor_values<float>(first_sequence->get_hidden_state()), (std::vector<float>{1, 2, 3}));
+    EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{4, 5, 6}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 0);
+
+    first_sequence->append_token(7, 0.0f);
+    second_sequence->append_token(9, 0.0f);
+    first->schedule_tokens(1);
+    second->schedule_tokens(1);
+    forward_scheduled(runner, {first, second});
+
+    // Earlier rows are copies, so they survive the forward that overwrites the output buffer.
+    EXPECT_EQ(intermediate_values(first_sequence),
+              (std::vector<float>{1 + INTERMEDIATE_ROW_OFFSET,
+                                  2 + INTERMEDIATE_ROW_OFFSET,
+                                  3 + INTERMEDIATE_ROW_OFFSET,
+                                  7 + INTERMEDIATE_ROW_OFFSET}));
+    EXPECT_EQ(tensor_values<float>(first_sequence->get_hidden_state()), (std::vector<float>{7}));
+    EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 3);
+    EXPECT_TRUE(second_sequence->get_all_intermediate_hidden_states().empty());
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
+}
+
+TEST(TestModelRunnerHiddenStateExport, policy_none_for_every_request_exports_nothing) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_intermediate_hidden_state_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    size_t policy_calls = 0;
+    runner.set_hidden_state_export_policy([&policy_calls](const SequenceGroup&) {
+        ++policy_calls;
+        return HiddenStateExport::None;
+    });
+
+    auto first = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
+    const auto first_sequence = first->get_running_sequences()[0];
+    const auto second_sequence = second->get_running_sequences()[0];
+    first_sequence->set_accumulate_hidden_states(true);
+    second_sequence->set_accumulate_hidden_states(true);
+    first->schedule_tokens(3);
+    second->schedule_tokens(3);
+    forward_scheduled(runner, {first, second});
+
+    EXPECT_FALSE(first_sequence->get_hidden_state());
+    EXPECT_FALSE(second_sequence->get_hidden_state());
+    EXPECT_TRUE(first_sequence->get_all_intermediate_hidden_states().empty());
+    EXPECT_TRUE(second_sequence->get_all_intermediate_hidden_states().empty());
+    EXPECT_EQ(policy_calls, 2);
+}
+
+TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows_under_a_policy) {
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_dummy_hidden_state_export_model(), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    runner.enable_unscheduled_hidden_state_preservation(true);
+    size_t policy_calls = 0;
+    runner.set_hidden_state_export_policy([&policy_calls](const SequenceGroup&) {
+        ++policy_calls;
+        return HiddenStateExport::Window;
+    });
+
+    auto first = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    auto second = std::make_shared<SequenceGroup>(1, TokenIds{4, 5, 6}, utils::get_greedy_config());
+    const auto first_sequence = first->get_running_sequences()[0];
+    const auto second_sequence = second->get_running_sequences()[0];
+    first->schedule_tokens(3);
+    second->schedule_tokens(3);
+    forward_scheduled(runner, {first, second});
+
+    // The second forward runs only the second request, into the buffer the first request's rows came from.
+    second_sequence->append_token(9, 0.0f);
+    second->schedule_tokens(1);
+    forward_scheduled(runner, {first, second});
+
+    EXPECT_EQ(tensor_values<float>(first_sequence->get_hidden_state()), (std::vector<float>{1, 2, 3}));
+    EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
+    EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
+    EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
+    EXPECT_EQ(policy_calls, 3);
 }
 
 namespace {
