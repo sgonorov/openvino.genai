@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 
+#include "continuous_batching/hidden_state_export.hpp"
 #include "openvino/runtime/tensor.hpp"
 #include "sampling/sampling_overrides.hpp"
 #include "sequence_group.hpp"
@@ -67,15 +68,19 @@ public:
         StepRequestInputs& request,
         const std::shared_ptr<StepRequestPayload>& payload) = 0;
 
-    /// @brief Called once per removed request with state, on the step thread or under the queue lock; for FAILED no
-    /// model or user callback may run, except a non-throwing release such as OmniStreamerBase::abandon().
-    /// A throw fails this request, or the step for FAILED or a FINISHED/IGNORED handle.
-    /// @param status FINISHED, IGNORED, STOP, CANCEL or FAILED.
+    /// @brief Once per removed request with state, on the step thread or under the queue lock; for FAILED only a
+    /// non-throwing release (abandon()) may run. A throw fails it, or the step for FAILED or a FINISHED/IGNORED handle.
     virtual void after_remove_request(StepRequestState& state, GenerationStatus status) = 0;
 
     /// @brief After sampling, before handles are notified: one outcome per request, in order. requests have state,
     /// sampled in this step and have exactly one sequence, get_sequences().front(), which may have finished.
     virtual std::vector<RequestOutcome> after_sampling(const std::vector<SequenceGroup::Ptr>& requests) = 0;
+
+    /// @brief May be asked in every forward for each scheduled request with state; must be cheap and not change it.
+    /// The default exports rows only in a step where the request samples.
+    virtual HiddenStateExport hidden_state_export(const SequenceGroup& request) const {
+        return request.requires_sampling() ? HiddenStateExport::Window : HiddenStateExport::None;
+    }
 };
 
 }  // namespace ov::genai

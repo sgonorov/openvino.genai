@@ -255,15 +255,11 @@ public:
         m_use_hidden_states_output = m_has_hidden_states_output;
     }
 
-    bool is_hidden_state_export_enabled() const {
-        return _is_hs_export();
-    }
-
     void enable_hidden_state_export(bool on)   { on ? m_hidden_state_flags |= HS_EXPORT   : m_hidden_state_flags &= ~HS_EXPORT; }
     void enable_hidden_state_import(bool on)   { on ? m_hidden_state_flags |= HS_IMPORT   : m_hidden_state_flags &= ~HS_IMPORT; }
     void enable_hidden_state_internal(bool on) { on ? m_hidden_state_flags |= HS_INTERNAL : m_hidden_state_flags &= ~HS_INTERNAL; }
     void enable_unscheduled_hidden_state_preservation(bool on) { m_preserve_unscheduled_hidden_states = on; }
-    /// @brief Picks per scheduled request what forward() exports; the HS_EXPORT flag still exports everything.
+    /// @brief Picks per scheduled request what forward() exports; speculative pipelines' HS_EXPORT adds Window for all.
     void set_hidden_state_export_policy(HiddenStateExportPolicy policy) {
         m_hidden_state_export_policy = std::move(policy);
     }
@@ -528,6 +524,9 @@ public:
 
                     SequenceKey key{sequence_group->get_request_id(), sequence->get_grouped_id()};
                     m_sequence_hidden_state_mapping[key] = HiddenStateRange{start_token_idx, sequence_length};
+                } else if (running_sequences[seq_idx]->get_hidden_state()) {
+                    // A view of an earlier forward's output would show rows the next inference overwrites.
+                    running_sequences[seq_idx]->update_hidden_state(ov::Tensor());
                 }
                 if (_is_hs_import()) {
                     auto it = m_initial_hidden_states.find(sequence_group->get_request_id());
@@ -819,6 +818,9 @@ public:
             // Use "next_hidden_states" for model which has it, e.g., Qwen4Exp MTP draft use it between draft model iterations.
             const bool use_hidden_states =
                 m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output);
+            OPENVINO_ASSERT(use_hidden_states || m_has_next_hidden_states_output || m_has_last_hidden_state_output,
+                            "A request asks for hidden states, but the language model has no output to export them "
+                            "from");
             m_hidden_states = use_hidden_states
                 ? m_request.get_tensor("hidden_states")
                 : m_has_next_hidden_states_output ? m_request.get_tensor("next_hidden_states")
@@ -998,8 +1000,8 @@ private:
     // Whether position_ids input takes M-RoPE positions [N, total_num_tokens]
     bool m_has_mrope_position_ids = false;
     // Whether model has the Eagle3 "qq_bias_begins" input (tree-decoding query-to-query bias).
-    // Guards _set_query_to_query_tensors so the HS_EXPORT flag, which Qwen3-Omni also reuses to
-    // collect thinker hidden states, does not trigger an Eagle3-only tensor bind on Omni models.
+    // Guards _set_query_to_query_tensors so the HS_EXPORT flag does not bind an Eagle3-only tensor
+    // on models without qq_bias_begins.
     bool m_has_qq_bias_input = false;
 
     bool m_dflash_draft = false;
@@ -1038,9 +1040,9 @@ private:
     bool _is_hs_export_only() const {
         return (m_hidden_state_flags & (HS_EXPORT | HS_IMPORT | HS_INTERNAL)) == HS_EXPORT;
     }
-    // HS_EXPORT means Accumulate, so the drafts and Qwen3-Omni keep exporting everything whatever the policy says.
+    // Only speculative pipelines (target and draft) set HS_EXPORT, and their models have no intermediate output.
     HiddenStateExport _hidden_state_export_of(const SequenceGroup& sequence_group) const {
-        const HiddenStateExport by_flag = _is_hs_export() ? HiddenStateExport::Accumulate : HiddenStateExport::None;
+        const HiddenStateExport by_flag = _is_hs_export() ? HiddenStateExport::Window : HiddenStateExport::None;
         return m_hidden_state_export_policy ? std::max(by_flag, m_hidden_state_export_policy(sequence_group)) : by_flag;
     }
 

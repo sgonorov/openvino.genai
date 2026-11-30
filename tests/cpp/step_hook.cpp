@@ -378,6 +378,19 @@ TEST(SequenceGroupStepState, state_dies_with_group) {
     EXPECT_EQ(*destroyed, 1);
 }
 
+TEST(StepHookHiddenStateExport, default_exports_window_only_when_sampling) {
+    FakeStepHook hook;
+    const auto group = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, make_config(4));
+
+    group->schedule_tokens(2);
+    ASSERT_FALSE(group->requires_sampling());
+    EXPECT_EQ(hook.hidden_state_export(*group), HiddenStateExport::None);
+
+    group->schedule_tokens(3);
+    ASSERT_TRUE(group->requires_sampling());
+    EXPECT_EQ(hook.hidden_state_export(*group), HiddenStateExport::Window);
+}
+
 namespace {
 
 struct UnsupportedMode {
@@ -497,6 +510,20 @@ TEST_F(CBStepHookAddRequestTest, hooked_request_keeps_hidden_state) {
 
     ASSERT_TRUE(static_cast<bool>(sequence->get_hidden_state()));
     EXPECT_EQ(last_hidden_value(sequence), 5.0f);
+}
+
+TEST_F(CBStepHookAddRequestTest, plain_request_beside_hooked_one_keeps_no_hidden_state) {
+    PipelineTestInstance pipeline(hook);
+    pipeline.add(0, {1, 2, 5}, make_config(4), payload(1));
+    pipeline.add(1, {1, 2, 3}, make_config(4));
+    const auto hooked = pipeline.awaiting()[0]->get_sequences().front();
+    const auto plain = pipeline.awaiting()[1]->get_sequences().front();
+
+    pipeline.step();
+
+    ASSERT_TRUE(static_cast<bool>(hooked->get_hidden_state()));
+    EXPECT_EQ(last_hidden_value(hooked), 5.0f);
+    EXPECT_FALSE(static_cast<bool>(plain->get_hidden_state()));
 }
 
 class CBStepHookRemoveRequestTest : public CBStepHookTest, public testing::WithParamInterface<GenerationStatus> {};
@@ -810,6 +837,20 @@ TEST_F(CBStepHookStepTest, chunked_prefill_calls_hook_only_when_sampling) {
     pipeline.step();
 
     EXPECT_EQ(hook->after_sampling_calls, (std::vector<std::vector<uint64_t>>{{0}}));
+}
+
+TEST_F(CBStepHookStepTest, hooked_request_prefilling_beside_sampling_one_keeps_no_hidden_state) {
+    PipelineTestInstance pipeline(hook, 4);
+    pipeline.add(0, {1}, make_config(4), payload(1));
+    pipeline.add(1, {1, 2, 3, 4, 5, 6}, make_config(4), payload(2));
+    const auto prefilling = pipeline.awaiting()[1];
+
+    pipeline.step();
+
+    // Request 0 samples, so this step exports; request 1 only prefills part of its prompt.
+    ASSERT_EQ(hook->after_sampling_calls, (std::vector<std::vector<uint64_t>>{{0}}));
+    ASSERT_GT(prefilling->get_num_processed_tokens(), 0u);
+    EXPECT_FALSE(static_cast<bool>(prefilling->get_sequences().front()->get_hidden_state()));
 }
 
 TEST_F(CBStepHookStepTest, plain_request_reaches_no_hook_call) {
