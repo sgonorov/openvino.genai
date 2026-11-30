@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <numeric>
 
 #include "openvino/runtime/core.hpp"
@@ -726,6 +727,95 @@ TEST(TestModelRunnerHiddenStateExport, accumulate_without_intermediate_output_na
                 testing::ThrowsMessage<ov::Exception>(testing::HasSubstr("no output to export them from")));
     EXPECT_FALSE(sequence->get_hidden_state());
 }
+
+namespace {
+
+// Each hidden-state output adds its own offset to the token ids, so an exported row names the output it came from.
+const std::map<std::string, float> HIDDEN_OUTPUT_ROW_OFFSETS{{"hidden_states", 1000.0f},
+                                                              {"next_hidden_states", 2000.0f},
+                                                              {"last_hidden_state", 3000.0f},
+                                                              {"intermediate_hidden_states", 4000.0f}};
+
+struct HiddenStateSelectionCase {
+    std::string label;
+    std::vector<std::string> outputs;
+    bool use_hidden_states_output;
+    // Empty when no output can be exported.
+    std::string exported_output;
+    bool can_accumulate;
+};
+
+void PrintTo(const HiddenStateSelectionCase& test_case, std::ostream* os) {
+    *os << test_case.label;
+}
+
+std::shared_ptr<ov::Model> create_hidden_output_model(const std::vector<std::string>& output_names) {
+    return create_token_id_model([&output_names](const ov::Output<ov::Node>& ids) {
+        ov::OutputVector outputs;
+        for (const std::string& name : output_names) {
+            auto shifted = std::make_shared<ov::op::v1::Add>(
+                ids, ov::op::v0::Constant::create(ov::element::f32, {1}, {HIDDEN_OUTPUT_ROW_OFFSETS.at(name)}));
+            outputs.push_back(make_named_rows(shifted, name));
+        }
+        return outputs;
+    });
+}
+
+}  // namespace
+
+class TestModelRunnerHiddenStateSelection : public testing::TestWithParam<HiddenStateSelectionCase> {};
+
+TEST_P(TestModelRunnerHiddenStateSelection, can_export_agrees_with_exported_output) {
+    const HiddenStateSelectionCase& test_case = GetParam();
+    ov::Core core;
+    ModelRunner runner(core.compile_model(create_hidden_output_model(test_case.outputs), "CPU").create_infer_request(),
+                       /*block_size=*/4,
+                       /*num_decoder_layers=*/1);
+    if (test_case.use_hidden_states_output) {
+        runner.use_hidden_states_output();
+    }
+    runner.set_hidden_state_export_policy([](const SequenceGroup&) {
+        return HiddenStateExport::Window;
+    });
+    auto group = std::make_shared<SequenceGroup>(0, TokenIds{1, 2, 3}, utils::get_greedy_config());
+    const auto sequence = group->get_running_sequences()[0];
+    group->schedule_tokens(3);
+
+    EXPECT_EQ(runner.can_export(HiddenStateExport::Window), !test_case.exported_output.empty());
+    EXPECT_EQ(runner.can_export(HiddenStateExport::Accumulate), test_case.can_accumulate);
+    if (test_case.exported_output.empty()) {
+        const auto forward_group = [&runner, &group] {
+            forward_scheduled(runner, {group});
+        };
+        EXPECT_THAT(forward_group,
+                    testing::ThrowsMessage<ov::Exception>(testing::HasSubstr("no output to export them from")));
+        return;
+    }
+    forward_scheduled(runner, {group});
+    const float offset = HIDDEN_OUTPUT_ROW_OFFSETS.at(test_case.exported_output);
+    EXPECT_EQ(tensor_values<float>(sequence->get_hidden_state()),
+              (std::vector<float>{1 + offset, 2 + offset, 3 + offset}));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OutputSets,
+    TestModelRunnerHiddenStateSelection,
+    testing::Values(
+        HiddenStateSelectionCase{"last", {"last_hidden_state"}, false, "last_hidden_state", false},
+        HiddenStateSelectionCase{"next", {"next_hidden_states"}, false, "next_hidden_states", false},
+        HiddenStateSelectionCase{"hidden_alone", {"hidden_states"}, false, "", false},
+        HiddenStateSelectionCase{"hidden_when_asked", {"hidden_states"}, true, "hidden_states", false},
+        HiddenStateSelectionCase{"hidden_and_last", {"hidden_states", "last_hidden_state"}, false,
+                                 "last_hidden_state", false},
+        HiddenStateSelectionCase{"hidden_and_last_when_asked", {"hidden_states", "last_hidden_state"}, true,
+                                 "hidden_states", false},
+        HiddenStateSelectionCase{"hidden_and_intermediate", {"hidden_states", "intermediate_hidden_states"}, false,
+                                 "hidden_states", true},
+        HiddenStateSelectionCase{"next_and_last", {"next_hidden_states", "last_hidden_state"}, false,
+                                 "next_hidden_states", false}),
+    [](const testing::TestParamInfo<HiddenStateSelectionCase>& info) {
+        return info.param.label;
+    });
 
 namespace {
 
