@@ -270,10 +270,7 @@ public:
         if (export_kind == HiddenStateExport::None) {
             return true;
         }
-        const bool can_export_window =
-            (m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output)) ||
-            m_has_next_hidden_states_output || m_has_last_hidden_state_output;
-        return can_export_window &&
+        return _hidden_states_output_name() != nullptr &&
                (export_kind == HiddenStateExport::Window || m_has_intermediate_hidden_states_output);
     }
 
@@ -834,16 +831,7 @@ public:
         _reset_cache_rotation_coefficients();
 
         if (any_hidden_state_export) {
-            // Use "hidden_states" output only when the model also exports "intermediate_hidden_states"
-            // (Qwen3-Omni pattern) or a step hook asked for it (LFM3-Omni). Otherwise prefer "last_hidden_state"
-            // to preserve existing behavior for speculative decoding and other models.
-            // Use "next_hidden_states" for model which has it, e.g., Qwen4Exp MTP draft use it between draft model iterations.
-            const bool use_hidden_states =
-                m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output);
-            m_hidden_states = use_hidden_states
-                ? m_request.get_tensor("hidden_states")
-                : m_has_next_hidden_states_output ? m_request.get_tensor("next_hidden_states")
-                                                  : m_request.get_tensor("last_hidden_state");
+            m_hidden_states = m_request.get_tensor(_hidden_states_output_name());
 
             // Capture intermediate hidden states if available (Qwen3-Omni talker support)
             if (m_has_intermediate_hidden_states_output) {
@@ -1062,6 +1050,18 @@ private:
     bool _is_hs_export_only() const {
         return (m_hidden_state_flags & (HS_EXPORT | HS_IMPORT | HS_INTERNAL)) == HS_EXPORT;
     }
+    // "hidden_states" only with "intermediate_hidden_states" (Qwen3-Omni) or when a step hook asked for it, then
+    // "next_hidden_states" (Qwen4Exp MTP draft), then "last_hidden_state"; nullptr when the model has none of them.
+    const char* _hidden_states_output_name() const {
+        if (m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output)) {
+            return "hidden_states";
+        }
+        if (m_has_next_hidden_states_output) {
+            return "next_hidden_states";
+        }
+        return m_has_last_hidden_state_output ? "last_hidden_state" : nullptr;
+    }
+
     // Assumes only speculative pipelines set HS_EXPORT. Their runners get the policy too, so std::max still lets
     // a return_omni_outputs request Accumulate there.
     HiddenStateExport _hidden_state_export_of(const SequenceGroup& sequence_group) const {
