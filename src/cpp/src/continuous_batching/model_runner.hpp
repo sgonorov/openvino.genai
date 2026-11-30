@@ -264,6 +264,19 @@ public:
         m_hidden_state_export_policy = std::move(policy);
     }
 
+    /// @brief Whether the model has the outputs forward() reads for export_kind; Accumulate also needs
+    /// "intermediate_hidden_states".
+    bool can_export(HiddenStateExport export_kind) const {
+        if (export_kind == HiddenStateExport::None) {
+            return true;
+        }
+        const bool can_export_window =
+            (m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output)) ||
+            m_has_next_hidden_states_output || m_has_last_hidden_state_output;
+        return can_export_window &&
+               (export_kind == HiddenStateExport::Window || m_has_intermediate_hidden_states_output);
+    }
+
     // MTP draft uses rank-1 sequential positions instead of VLM M-RoPE positions.
     void enable_mtp_draft_positions(bool on) { m_mtp_draft_positions = on && !m_has_mrope_position_ids; }
 
@@ -367,6 +380,14 @@ public:
             size_t seq_group_id = scheduler_output.m_scheduled_sequence_groups_ids[i];
             SequenceGroup::CPtr sequence_group = sequence_groups[seq_group_id];
             hidden_state_exports[i] = _hidden_state_export_of(*sequence_group);
+            // Checked before any input is bound, so a request the model cannot serve wastes no inference.
+            OPENVINO_ASSERT(can_export(hidden_state_exports[i]),
+                            "Request ",
+                            sequence_group->get_request_id(),
+                            " asks for hidden states, but the language model has no output to export them from",
+                            hidden_state_exports[i] == HiddenStateExport::Accumulate
+                                ? " (accumulating them needs an intermediate_hidden_states output)"
+                                : "");
             any_hidden_state_export |= hidden_state_exports[i] != HiddenStateExport::None;
             size_t num_sequences = sequence_group->num_running_seqs();
             batch_size_in_sequences += num_sequences;
@@ -392,7 +413,8 @@ public:
         ov::Tensor max_context_len = _get_or_resize_tensor(m_cached_max_context_len, "max_context_len", 
             {}, ov::element::i32);
 
-        // Only the DFlash draft writes token types here; VLM token types come from TokenTypeIdsFiller.
+        // Only the DFlash draft writes token types here; VLM token types come from TokenTypeIdsFiller. DFlash adds
+        // draft requests without lm_extra_inputs, so the two token_type_ids caches never serve the same forward.
         ov::Tensor dflash_token_type_ids;
         int64_t* dflash_token_type_ids_data = nullptr;
         if (m_dflash_draft) {
@@ -510,7 +532,7 @@ public:
 
             for (size_t seq_idx = 0; seq_idx < num_running_sequences; ++seq_idx) {
                 output_seq_len = 0;
-                Sequence::CPtr sequence = running_sequences[seq_idx];
+                const Sequence::Ptr& sequence = running_sequences[seq_idx];
 
                 if (sequence_group_type == SequenceGroupType::EMBEDDINGS) {
                     for (const auto& filler : active_extra_input_fillers) {
@@ -524,9 +546,9 @@ public:
 
                     SequenceKey key{sequence_group->get_request_id(), sequence->get_grouped_id()};
                     m_sequence_hidden_state_mapping[key] = HiddenStateRange{start_token_idx, sequence_length};
-                } else if (running_sequences[seq_idx]->get_hidden_state()) {
+                } else if (sequence->get_hidden_state()) {
                     // A view of an earlier forward's output would show rows the next inference overwrites.
-                    running_sequences[seq_idx]->update_hidden_state(ov::Tensor());
+                    sequence->update_hidden_state(ov::Tensor());
                 }
                 if (_is_hs_import()) {
                     auto it = m_initial_hidden_states.find(sequence_group->get_request_id());
@@ -562,7 +584,7 @@ public:
                         std::memset(hidden_state_data + current_token_idx * hidden_state_size,
                                     0,
                                     num_scheduled_tokens * hidden_state_size * sizeof(float));
-                        auto hidden_state = running_sequences[seq_idx]->get_hidden_state();
+                        auto hidden_state = sequence->get_hidden_state();
                         if (hidden_state && hidden_state.get_size() > 0) {
                             auto shape = hidden_state.get_shape();
                             if (shape.size() >= 2 && shape[shape.size() - 1] == hidden_state_size) {
@@ -818,9 +840,6 @@ public:
             // Use "next_hidden_states" for model which has it, e.g., Qwen4Exp MTP draft use it between draft model iterations.
             const bool use_hidden_states =
                 m_has_hidden_states_output && (m_has_intermediate_hidden_states_output || m_use_hidden_states_output);
-            OPENVINO_ASSERT(use_hidden_states || m_has_next_hidden_states_output || m_has_last_hidden_state_output,
-                            "A request asks for hidden states, but the language model has no output to export them "
-                            "from");
             m_hidden_states = use_hidden_states
                 ? m_request.get_tensor("hidden_states")
                 : m_has_next_hidden_states_output ? m_request.get_tensor("next_hidden_states")
@@ -843,8 +862,7 @@ public:
                     sequence->update_hidden_state(
                         _get_hidden_state(sequence_group->get_request_id(), sequence->get_grouped_id()),
                         sequence_group->get_num_processed_tokens());
-                    if (m_has_intermediate_hidden_states_output &&
-                        hidden_state_exports[i] == HiddenStateExport::Accumulate) {
+                    if (hidden_state_exports[i] == HiddenStateExport::Accumulate) {
                         auto ihs = _get_intermediate_hidden_state(sequence_group->get_request_id(), sequence->get_grouped_id());
                         if (ihs.get_size() == 0) {
                             continue;
@@ -861,6 +879,10 @@ public:
                                 const auto [start_coord, end_coord] = ov::genai::utils::make_roi(ihs_shape, 0, t, t + 1);
                                 ov::Tensor token_hs(ihs, start_coord, end_coord);
                                 sequence->set_intermediate_hidden_state(first_position + t, token_hs);
+                                // A dropped row (cap or gap) drops every later position too.
+                                if (sequence->get_all_intermediate_hidden_states().size() <= first_position + t) {
+                                    break;
+                                }
                             }
                         } else {
                             sequence->set_intermediate_hidden_state(first_position, ihs);
@@ -1040,7 +1062,8 @@ private:
     bool _is_hs_export_only() const {
         return (m_hidden_state_flags & (HS_EXPORT | HS_IMPORT | HS_INTERNAL)) == HS_EXPORT;
     }
-    // Only speculative pipelines (target and draft) set HS_EXPORT, and their models have no intermediate output.
+    // Assumes only speculative pipelines set HS_EXPORT. Their runners get the policy too, so std::max still lets
+    // a return_omni_outputs request Accumulate there.
     HiddenStateExport _hidden_state_export_of(const SequenceGroup& sequence_group) const {
         const HiddenStateExport by_flag = _is_hs_export() ? HiddenStateExport::Window : HiddenStateExport::None;
         return m_hidden_state_export_policy ? std::max(by_flag, m_hidden_state_export_policy(sequence_group)) : by_flag;
