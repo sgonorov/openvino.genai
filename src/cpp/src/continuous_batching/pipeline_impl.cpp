@@ -407,10 +407,6 @@ GenerationHandle ContinuousBatchingPipeline::ContinuousBatchingImpl::_add_reques
     if (sampling_params_copy.eos_token_id == -1)
         sampling_params_copy.set_eos_token_id(m_generation_config.eos_token_id);
     sampling_params_copy.validate();
-    OPENVINO_ASSERT(!sampling_params_copy.return_omni_outputs ||
-                        m_model_runner->can_export(HiddenStateExport::Accumulate),
-                    "return_omni_outputs needs a language model with an intermediate_hidden_states output and a "
-                    "hidden_states, next_hidden_states or last_hidden_state output");
     // Beam search selects tokens without the LogitProcessor, so it would sample suppressed ids
     OPENVINO_ASSERT(!sampling_params_copy.is_beam_search() || !m_inputs_embedder ||
                         m_inputs_embedder->get_suppressed_token_ids().empty(),
@@ -1181,8 +1177,10 @@ void ContinuousBatchingPipeline::ContinuousBatchingImpl::_install_hidden_state_e
 
 HiddenStateExport ContinuousBatchingPipeline::ContinuousBatchingImpl::_hidden_state_export_of(
     const SequenceGroup& request) const {
-    // Omni outputs and the hidden-state prefix cache read every row, with or without a step hook.
-    if (request.get_sampling_parameters().return_omni_outputs) {
+    // Omni outputs and the hidden-state prefix cache read every row, with or without a step hook. A model without
+    // intermediate_hidden_states, such as LFM3-Omni, has no rows, so its omni outputs are the full token ids only.
+    if (request.get_sampling_parameters().return_omni_outputs &&
+        m_model_runner->can_export(HiddenStateExport::Accumulate)) {
         return HiddenStateExport::Accumulate;
     }
     return m_step_hook && request.get_step_state() ? m_step_hook->hidden_state_export(request)

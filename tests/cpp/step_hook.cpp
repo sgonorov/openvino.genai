@@ -530,26 +530,27 @@ TEST_F(CBStepHookAddRequestTest, plain_request_beside_hooked_one_keeps_no_hidden
     EXPECT_FALSE(static_cast<bool>(plain->get_hidden_state()));
 }
 
-// The fixture model has hidden_states but no intermediate_hidden_states, so it cannot serve omni outputs.
+// The fixture model has hidden_states but no intermediate_hidden_states, as LFM3-Omni does.
 class CBStepHookOmniTest : public CBStepHookTest {};
 
-TEST_F(CBStepHookOmniTest, rejects_omni_outputs_request_at_add_time) {
+TEST_F(CBStepHookOmniTest, omni_outputs_request_without_intermediate_output_returns_token_ids_only) {
     PipelineTestInstance pipeline(nullptr);
     auto omni_config = make_config(3);
     omni_config.return_omni_outputs = true;
 
-    expect_ov_failure_mentioning(capture_failure([&pipeline, &omni_config] {
-                                     pipeline.add(0, {1}, omni_config);
-                                 }),
-                                 "return_omni_outputs");
-    EXPECT_TRUE(pipeline.awaiting().empty());
+    const auto results = pipeline.generate({token_tensor({1}, {1, 1})}, {omni_config}, std::monostate{});
 
-    const size_t max_new_tokens = 3;
-    const auto handle = pipeline.add(1, {2}, make_config(max_new_tokens));
-    for (size_t step = 0; step < max_new_tokens; ++step) {
-        pipeline.step();
-    }
-    EXPECT_EQ(handle->get_status(), GenerationStatus::FINISHED);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].m_status, GenerationStatus::FINISHED);
+    ASSERT_EQ(results[0].m_intermediate_hidden_states.size(), 1u);
+    EXPECT_TRUE(results[0].m_intermediate_hidden_states[0].empty());
+    ASSERT_EQ(results[0].m_generation_ids.size(), 1u);
+    std::vector<int64_t> expected_full_ids{1};
+    expected_full_ids.insert(expected_full_ids.end(),
+                             results[0].m_generation_ids[0].begin(),
+                             results[0].m_generation_ids[0].end());
+    ASSERT_EQ(results[0].m_full_token_ids.size(), 1u);
+    EXPECT_EQ(results[0].m_full_token_ids[0], expected_full_ids);
 }
 
 TEST_F(CBStepHookOmniTest, omni_streamer_needs_intermediate_output) {
