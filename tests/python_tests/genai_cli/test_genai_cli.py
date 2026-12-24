@@ -481,6 +481,21 @@ def test_native_exporters_are_found_through_their_registration():
     assert get_native_exporter(None, None) is None
 
 
+def test_minicpmo_exporter_is_registered():
+    from openvino_genai._cli.exporters import get_native_exporter
+    from openvino_genai._cli.exporters.minicpmo import MiniCPMOExporter
+
+    assert get_native_exporter("minicpmo", None) is MiniCPMOExporter
+    assert MiniCPMOExporter.TASKS == ("image-text-to-text",)
+    with pytest.raises(ValueError, match="trust-remote-code"):
+        MiniCPMOExporter.validate_args(_export_args("-m", "model", "out"))
+    # Audio input and speech output are not exported.
+    with pytest.raises(ValueError, match="not supported"):
+        MiniCPMOExporter.validate_args(
+            _export_args("-m", "model", "--task", "any-to-any", "--trust-remote-code", "out")
+        )
+
+
 def test_register_exporter_rejects_a_second_exporter_for_a_model_type(monkeypatch):
     from openvino_genai._cli.exporters import base
 

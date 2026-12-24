@@ -120,6 +120,18 @@ def make_stateful(ov_model: ov.Model, batch_dim: int = 0) -> None:
     ov_model.validate_nodes_and_infer_types()
 
 
+def add_decoder_runtime_options(ov_model: ov.Model, compressed: bool) -> None:
+    """Stores the properties the plugins compile a decoder with, as
+    ``optimum.exporters.openvino.convert._set_runtime_options`` does.
+
+    ``ACTIVATIONS_SCALE_FACTOR`` keeps f16 GPU inference from overflowing. Without weight compression the KV cache is
+    kept in f16: the default 8-bit cache of the plugins changes the generated text.
+    """
+    ov_model.set_rt_info("8.0", ["runtime_options", "ACTIVATIONS_SCALE_FACTOR"])
+    if not compressed:
+        ov_model.set_rt_info("f16", ["runtime_options", "KV_CACHE_PRECISION"])
+
+
 @dataclass
 class WeightCompressionConfig:
     """Weight-only compression parameters, a subset of nncf.compress_weights arguments."""
@@ -336,12 +348,14 @@ def copy_model_files(src_dir: Path, output: Path) -> None:
         shutil.copyfile(src, dst)
 
 
-def convert_tokenizer(model_dir: Path, output: Path, chat_template: str | None = None) -> None:
+def convert_tokenizer(
+    model_dir: Path, output: Path, chat_template: str | None = None, trust_remote_code: bool = False
+) -> None:
     """Converts the Hugging Face tokenizer to openvino_tokenizer.xml / openvino_detokenizer.xml."""
     from openvino_tokenizers import convert_tokenizer as ov_convert_tokenizer
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=trust_remote_code)
     tokenizer.padding_side = "left"
     tokenizer.truncation_side = "left"
     ov_tokenizer, ov_detokenizer = ov_convert_tokenizer(tokenizer, with_detokenizer=True)

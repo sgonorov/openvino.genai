@@ -18,6 +18,24 @@ from genai_cli.utils import EXPORTS, SUPPORTED_ARCHITECTURES, TASK_PIPELINES, do
 #   "convert" - transformations applied while genai-cli exports the model
 #   "compile" - CPU plugin transformations applied while the GenAI pipeline compiles the model
 EXPECTED_TRANSFORMATIONS = {
+    "minicpmo": {
+        "convert": [
+            "SDPAFusion",
+            "MakeStateful",
+            "CommonFusions",
+        ],
+        "compile": [
+            "RMSFusion",
+            "RoPEFusion",
+            "RoPEFusionGPTNEOX",
+            "SDPASubgraphFusion",
+            "CausalMaskPreprocessFusion",
+            "ConvertMatMulToFC",
+            "ConvertToSwishCPU",
+            "Snippets",
+            "Tokenization",
+        ],
+    },
     "molmo2": {
         "convert": [
             "SDPAFusion",

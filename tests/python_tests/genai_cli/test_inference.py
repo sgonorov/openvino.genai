@@ -78,7 +78,9 @@ def compared_export(request, tmp_path_factory) -> tuple[str, Path, Path, dict]:
     export(model_dir, output, model_type, ["--task", task])
 
     image = tmp_path / "image.png"
-    Image.fromarray(np.random.default_rng(0).integers(0, 256, (300, 400, 3), dtype=np.uint8)).save(image)
+    # The MiniCPM-o image processor and GenAI resize differently, an image of the native resolution is not resized.
+    height, width = (448, 448) if model_type == "minicpmo" else (300, 400)
+    Image.fromarray(np.random.default_rng(0).integers(0, 256, (height, width, 3), dtype=np.uint8)).save(image)
 
     # The reference runs with the transformers version the model is exported with.
     python, env = _python_with_transformers(get_native_exporter(model_type, None).TRANSFORMERS_VERSION)
