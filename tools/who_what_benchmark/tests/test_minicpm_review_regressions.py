@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from whowhatbench import wwb
+from whowhatbench.inputs_preprocessors import MiniCPMOInputsPreprocessor
 
 
 @pytest.mark.parametrize("split", [None, "test"])
@@ -26,3 +27,22 @@ def test_load_prompts_default_split(monkeypatch, split):
 )
 def test_minicpm_automatic_crop(model_type, automatic_crop):
     assert wwb.is_model_with_automatic_crop(SimpleNamespace(model_type=model_type)) is automatic_crop
+
+
+@pytest.mark.parametrize(
+    "version,content",
+    [
+        (2.6, "(<image>./</image>)(<image>./</image>)\nquestion"),
+        ("4.5", "<image>./</image>\n<image>./</image>\nquestion"),
+    ],
+)
+def test_minicpmo_image_placeholder(version, content):
+    processor = Mock(return_value={})
+    images = [SimpleNamespace(), SimpleNamespace()]
+
+    MiniCPMOInputsPreprocessor().preprocess_inputs(
+        "question", images, processor, config=SimpleNamespace(version=version)
+    )
+
+    messages = processor.tokenizer.apply_chat_template.call_args.args[0]
+    assert messages == [{"role": "user", "content": content}]

@@ -101,7 +101,11 @@ def run_visual_language_generation_optimum(
     memory_metrics = mem_consumption.iter_stop_and_collect_data(num)
 
     tok_decode_start = time.perf_counter()
-    generated_text = processor["tokenizer"].batch_decode(result[:, input_data["input_ids"].shape[1]:], skip_special_tokens=True)
+    decoder = processor["tokenizer"]
+    if not hasattr(decoder, "batch_decode"):
+        # Some remote-code processors (e.g. MiniCPM-o 4.5) don't forward batch_decode to their tokenizer.
+        decoder = decoder.tokenizer
+    generated_text = decoder.batch_decode(result[:, input_data["input_ids"].shape[1]:], skip_special_tokens=True)
     tok_decode_end = time.perf_counter()
     tok_decode_time = (tok_decode_end - tok_decode_start) * 1000
     # Only text_gen need to minus length of input_data, because generated_text may include input_text

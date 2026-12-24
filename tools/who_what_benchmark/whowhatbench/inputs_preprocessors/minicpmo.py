@@ -46,7 +46,12 @@ class MiniCPMOInputsPreprocessor(VLMInputsPreprocessor):
         if image:
             if not isinstance(image, list):
                 image = [image]
-            im_suffix = "(<image>./</image>)" * len(image) + "\n"
+            # Match the model's chat(): the 2.6 processor consumes "(<image>./</image>)", while the 4.5 one
+            # consumes only "<image>./</image>", so parentheses would reach the model as literal text.
+            if float(getattr(config, "version", 2.6)) >= 4.5:
+                im_suffix = "<image>./</image>\n" * len(image)
+            else:
+                im_suffix = "(<image>./</image>)" * len(image) + "\n"
 
         new_message = {"role": "user", "content": im_suffix + text}
         if self.chat_mode:

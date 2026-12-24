@@ -17,6 +17,7 @@ from genai_cli.utils import EXPORTS, SUPPORTED_ARCHITECTURES, download, export
 # The submodels of each model type whose stateful ScaledDotProductAttention blocks the SDPA -> PagedAttention
 # transformation converts. Submodels without a key/value cache have no state to page, the transformation rejects them.
 CB_COMPATIBLE_SUBMODELS = {
+    "minicpmo": ("openvino_language_model.xml",),
     "molmo2": ("openvino_language_model.xml",),
 }
 
