@@ -135,6 +135,11 @@ VLMConfig::VLMConfig(const std::filesystem::path& json_path) {
     read_json_param(parsed, "image_token_id", image_token_id);
     read_json_param(parsed, "video_token_id", video_token_id);
 
+    // MiniCPM-o speaks with a separate TTS model; the export adds speech_config next to the speech models.
+    if (model_type == VLMModelType::MINICPM && parsed.contains("speech_config")) {
+        enable_audio_output = true;
+    }
+
     // InternVL (internvl_chat): tiles are resized to vision_config.image_size, as in the remote-code
     // preprocessing. preprocessor_config.json may not carry it (e.g. GotOcr2 format with size.height/width).
     if (model_type == VLMModelType::INTERNVL_CHAT) {

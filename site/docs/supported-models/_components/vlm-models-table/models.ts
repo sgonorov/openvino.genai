@@ -124,6 +124,11 @@ export const VLM_MODELS: VLMModelType[] = [
         links: ['https://huggingface.co/openbmb/MiniCPM-o-2_6'],
         notesLink: '#minicpm-o-notes',
       },
+      {
+        name: 'MiniCPM-o-4_5',
+        links: ['https://huggingface.co/openbmb/MiniCPM-o-4_5'],
+        notesLink: '#minicpm-o-notes',
+      },
     ],
   },
   {

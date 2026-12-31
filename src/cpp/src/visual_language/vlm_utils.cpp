@@ -124,6 +124,48 @@ std::vector<std::variant<ov::Tensor, size_t>> drop_image_placeholders(const ov::
     return chunks;
 }
 
+void expand_audio_tags(std::string& prompt,
+                       const std::string& native_tag,
+                       std::string_view begin_tag,
+                       std::string_view pad_tag,
+                       std::string_view end_tag,
+                       const std::vector<EncodedAudio>& audios,
+                       const std::vector<size_t>& audios_sequence,
+                       size_t base_audio_id) {
+    size_t searched_pos = 0;
+    for (size_t k = 0; k < audios_sequence.size(); k++) {
+        const size_t relative_id = audios_sequence[k] - base_audio_id;
+        OPENVINO_ASSERT(relative_id < audios.size(),
+                        "Audio index ",
+                        audios_sequence[k],
+                        " is out of range for ",
+                        audios.size(),
+                        " provided audios.");
+
+        const size_t pos = prompt.find(native_tag, searched_pos);
+        OPENVINO_ASSERT(pos != std::string::npos,
+                        "Expected ",
+                        audios_sequence.size(),
+                        " native audio tags in the prompt but found only ",
+                        k,
+                        ".");
+
+        std::string expanded;
+        const size_t pad_count = audios[relative_id].num_audio_tokens;
+        expanded.reserve(begin_tag.size() + pad_tag.size() * pad_count + end_tag.size());
+        expanded.append(begin_tag);
+        for (size_t i = 0; i < pad_count; i++) {
+            expanded.append(pad_tag);
+        }
+        expanded.append(end_tag);
+
+        prompt.replace(pos, native_tag.length(), expanded);
+        // Resume past what we just wrote. Restarting from 0 would re-find this same tag whenever
+        // the expansion is byte-identical to the tag.
+        searched_pos = pos + expanded.length();
+    }
+}
+
 void merge_audio_embeddings(ov::Tensor& input_embeds,
                             const std::vector<int64_t>& input_ids,
                             const std::vector<EncodedAudio>& audios,

@@ -6,9 +6,11 @@
 #include <vector>
 
 #include "openvino/core/except.hpp"
+#include "omni/speech_pipeline_base.hpp"
 #include "omni/speech_streamer_utils.hpp"
 #include "omni/talker_speech_config_utils.hpp"
 #include "utils.hpp"
+#include "visual_language/minicpmo/speech_pipeline.hpp"
 #include "visual_language/qwen3_omni/speech_pipeline.hpp"
 #include "visual_language/vlm_config.hpp"
 
@@ -44,19 +46,6 @@ void reject_model_without_talker(const VLMConfig& vlm_config) {
                     "Use OmniPipeline(models_path, device, properties).");
 }
 
-bool has_in_stream_speech_fields(const OmniTalkerSpeechConfig& config) {
-    return config.output_mode != SpeechOutputMode::INTERLEAVED || config.cp_repetition_penalty.has_value();
-}
-
-void reject_in_stream_speech_request(const OmniTalkerSpeechConfig& talker_speech_config,
-                                     const OmniSpeechStreamerVariant& speech_streamer) {
-    if (has_in_stream_speech_fields(talker_speech_config) && is_speech_streamer_active(speech_streamer)) {
-        // The speech pipeline has not installed its streamer guard yet, so the rejected call ends the stream.
-        end_speech_streamer(speech_streamer);
-    }
-    reject_in_stream_speech_fields(talker_speech_config);
-}
-
 }  // namespace
 
 TalkerResults TalkerBase::generate(const std::shared_ptr<OmniTextSourceBase>& /* text_source */,
@@ -84,7 +73,11 @@ public:
     Impl(const std::filesystem::path& model_dir, const std::string& device, const ov::AnyMap& properties) {
         VLMConfig vlm_config(model_dir / "config.json");
         reject_model_without_talker(vlm_config);
-        m_speech = std::make_unique<Qwen3OmniSpeechPipeline>(model_dir, vlm_config, device, properties);
+        if (vlm_config.model_type == VLMModelType::MINICPM) {
+            m_speech = std::make_unique<MiniCPMOSpeechPipeline>(model_dir, device, properties);
+        } else {
+            m_speech = std::make_unique<Qwen3OmniSpeechPipeline>(model_dir, vlm_config, device, properties);
+        }
 
         OPENVINO_ASSERT(m_speech->is_available(),
                         "Talker: speech generation submodels are missing from ", model_dir.string(),
@@ -97,23 +90,53 @@ public:
          const ov::AnyMap& properties) {
         VLMConfig vlm_config(config_dir_path / "config.json");
         reject_model_without_talker(vlm_config);
-        m_speech = std::make_unique<Qwen3OmniSpeechPipeline>(models_map,
-                                                             vlm_config,
-                                                             config_dir_path,
-                                                             device_mapping,
-                                                             /*default_device=*/"CPU",
-                                                             properties);
+        if (vlm_config.model_type == VLMModelType::MINICPM) {
+            m_speech = std::make_unique<MiniCPMOSpeechPipeline>(models_map,
+                                                                config_dir_path,
+                                                                device_mapping,
+                                                                /*default_device=*/"CPU",
+                                                                properties);
+        } else {
+            m_speech = std::make_unique<Qwen3OmniSpeechPipeline>(models_map,
+                                                                 vlm_config,
+                                                                 config_dir_path,
+                                                                 device_mapping,
+                                                                 /*default_device=*/"CPU",
+                                                                 properties);
+        }
 
         OPENVINO_ASSERT(m_speech->is_available(),
                         "Talker: speech generation submodels are missing from the provided models_map. "
-                        "Required keys: text_embeddings, talker, talker_text_embeddings, talker_projections, "
-                        "code_predictor, code2wav.");
+                        "Qwen3-Omni keys: text_embeddings, talker, talker_text_embeddings, talker_projections, "
+                        "code_predictor, code2wav. MiniCPM-o keys: tts, tts_text_embeddings, tts_audio_embeddings, "
+                        "tts_projector, flow_encoder, flow_estimator, hift, speaker_encoder, speech_code_encoder.");
+    }
+
+    void validate_speech_config(const OmniTalkerSpeechConfig& config) const {
+        m_speech->validate_config(config);
+    }
+
+    bool supports_text_streaming() const {
+        return m_speech->supports_text_streaming();
+    }
+
+    /// @brief Reject the request before any inference. The speech pipeline has not installed its streamer guard yet,
+    /// so a rejected call ends the stream here.
+    void check_request(const OmniTalkerSpeechConfig& config, const OmniSpeechStreamerVariant& speech_streamer) const {
+        try {
+            m_speech->validate_config(config);
+        } catch (...) {
+            if (is_speech_streamer_active(speech_streamer)) {
+                end_speech_streamer(speech_streamer);
+            }
+            throw;
+        }
     }
 
     TalkerResults generate(const VLMDecodedResults& vlm_result,
                           const OmniTalkerSpeechConfig& talker_speech_config,
                           const OmniSpeechStreamerVariant& speech_streamer) {
-        reject_in_stream_speech_request(talker_speech_config, speech_streamer);
+        check_request(talker_speech_config, speech_streamer);
         OPENVINO_ASSERT(!vlm_result.intermediate_hidden_states.empty(),
                         "Talker: intermediate hidden states missing on VLMDecodedResults; the VLM must run "
                         "with talker_speech_config.return_audio=true so it accumulates thinker hidden states.");
@@ -140,7 +163,7 @@ public:
     TalkerResults generate(const std::shared_ptr<OmniTextSourceBase>& text_source,
                           const OmniTalkerSpeechConfig& talker_speech_config,
                           const OmniSpeechStreamerVariant& speech_streamer) {
-        reject_in_stream_speech_request(talker_speech_config, speech_streamer);
+        check_request(talker_speech_config, speech_streamer);
         // No accumulation here: the pipeline reads the bridge itself so it can prefill and start
         // emitting codec frames while the thinker is still generating. Config resolution is the same
         // as in the overload above.
@@ -158,7 +181,7 @@ public:
 
     void set_speech_config(const OmniTalkerSpeechConfig& config) {
         validate_omni_talker_speech_config(config);
-        reject_in_stream_speech_fields(config);
+        m_speech->validate_config(config);
         m_speech_config = config;
     }
 
@@ -171,7 +194,7 @@ public:
     }
 
 private:
-    std::unique_ptr<Qwen3OmniSpeechPipeline> m_speech;
+    std::unique_ptr<OmniSpeechPipelineBase> m_speech;
     OmniTalkerSpeechConfig m_speech_config;
 };
 
@@ -188,6 +211,14 @@ Talker::Talker(const ModelsMap& models_map,
 }
 
 Talker::~Talker() = default;
+
+void Talker::validate_speech_config(const OmniTalkerSpeechConfig& config) const {
+    m_impl->validate_speech_config(config);
+}
+
+bool Talker::supports_text_streaming() const {
+    return m_impl->supports_text_streaming();
+}
 
 TalkerResults Talker::generate(const VLMDecodedResults& vlm_result,
                                const OmniTalkerSpeechConfig& talker_speech_config,

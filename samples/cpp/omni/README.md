@@ -2,11 +2,11 @@
 
 > **Preview:** The Qwen3-Omni API (`OmniPipeline` and related types) is a preview feature and is subject to change in future releases.
 
-Interactive multimodal chat with Qwen3-Omni and LFM3-Omni models supporting text, image, audio, and video input, and text/speech output.
+Interactive multimodal chat with Qwen3-Omni, LFM3-Omni and MiniCPM-o 4.5 models supporting text, image, audio, and video input, and text/speech output.
 
 ## Description
 
-Demonstrates `ov::genai::OmniPipeline` for end-to-end multimodal conversations. Qwen3-Omni and LFM3-Omni models accept text, images, audio, and video inputs, generating text and optionally synthesized speech responses.
+Demonstrates `ov::genai::OmniPipeline` for end-to-end multimodal conversations. Qwen3-Omni, LFM3-Omni and MiniCPM-o models accept text, images, audio, and video inputs, generating text and optionally synthesized speech responses.
 
 **Key features:**
 - Multi-turn conversations with image and video context
@@ -39,7 +39,7 @@ omni_chat <MODEL_DIR> <IMAGE_FILE_OR_DIR> <AUDIO_FILE> <VIDEO_FILE>
 ```
 
 **Parameters:**
-- `<MODEL_DIR>` — Path to exported Qwen3-Omni or LFM3-Omni OpenVINO model directory
+- `<MODEL_DIR>` — Path to exported Qwen3-Omni, LFM3-Omni or MiniCPM-o OpenVINO model directory
 - `<IMAGE_FILE_OR_DIR>` — Path to input image(s) for visual context
 - `<AUDIO_FILE>` — Path to input audio file (16kHz mono WAV)
 - `<VIDEO_FILE>` — Path to an input video file
@@ -61,8 +61,9 @@ This sample takes exactly one audio file. The [Python sample](../../python/omni/
 
 ## Model Support
 
-Compatible with Qwen3-Omni and LFM3-Omni models exported to OpenVINO format. LFM3-Omni export notes are in
-[Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#lfm3-omni-notes).
+Compatible with Qwen3-Omni, LFM3-Omni and MiniCPM-o 4.5 models exported to OpenVINO format. LFM3-Omni export notes are in
+[Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#lfm3-omni-notes), MiniCPM-o 4.5
+export notes in [Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#minicpm-o-notes).
 
 To convert a model, install [../../export-requirements.txt](../../export-requirements.txt):
 
@@ -96,7 +97,7 @@ talker_speech_config.speaker = "Cherry";   // Select a Qwen3-Omni voice (optiona
 
 **Available voices** vary by checkpoint. MoE models typically expose: `"Ethan"`, `"Chelsie"`, `"Aiden"`, `"Cherry"`. Check `talker_config.speaker_id` in the model's `config.json` for the full list. Leaving `speaker` empty selects the default voice. LFM3-Omni has no speaker selection: describe the voice in the system prompt.
 
-**Speech output:** 24kHz mono PCM samples. The sample passes a speech streamer to `generate()`, which receives each audio chunk as soon as it is produced and appends it to `output_audio_<turn>.wav`. With `text_config.stream_text2speech = true` the first Qwen3-Omni chunk arrives while the text is still being generated; LFM3-Omni decodes speech together with the text, so the flag changes nothing for it. The whole waveform is also returned in `OmniDecodedResults.speech_result.waveforms`.
+**Speech output:** 24kHz mono PCM samples. The sample passes a speech streamer to `generate()`, which receives each audio chunk as soon as it is produced and appends it to `output_audio_<turn>.wav`. With `text_config.stream_text2speech = true` the first Qwen3-Omni chunk arrives while the text is still being generated; LFM3-Omni decodes speech together with the text, so the flag changes nothing for it. MiniCPM-o speaks after the answer is complete and has one voice, so leave `speaker` empty. The whole waveform is also returned in `OmniDecodedResults.speech_result.waveforms`.
 
 For text-only responses set `talker_speech_config.return_audio = false` and `text_config.stream_text2speech = false`.
 

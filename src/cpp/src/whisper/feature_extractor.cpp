@@ -273,44 +273,6 @@ std::vector<std::vector<float>> create_triangular_filter_bank(const std::vector<
     return result;
 }
 
-std::vector<std::vector<float>> mel_filter_bank(const int64_t num_frequency_bins,
-                                                const int64_t num_mel_filters,
-                                                const int64_t sampling_rate,
-                                                const float min_frequency = 0.0f,
-                                                const float max_frequency = 8000.0f) {
-    OPENVINO_ASSERT(max_frequency <= (sampling_rate / 2), "max_frequency should be less or equal sampling_rate / 2");
-
-    const float mel_min = hertz_to_mel(min_frequency);
-    const float mel_max = hertz_to_mel(max_frequency);
-
-    const float mel_freqs_step = (mel_max - mel_min) / float(num_mel_filters + 1);
-    std::vector<float> filter_freqs(num_mel_filters + 2);
-    for (size_t i = 0; i < filter_freqs.size(); i++) {
-        filter_freqs[i] = mel_to_hertz(mel_min + i * mel_freqs_step);
-    }
-
-    std::vector<float> fft_freqs(num_frequency_bins);
-    const float fft_freq_step = float(sampling_rate / 2) / float(num_frequency_bins - 1);
-    for (size_t i = 0; i < num_frequency_bins; i++) {
-        fft_freqs[i] = i * fft_freq_step;
-    }
-
-    auto mel_filters = create_triangular_filter_bank(fft_freqs, filter_freqs);
-
-    std::vector<float> enorm(num_mel_filters);
-    for (size_t i = 0; i < enorm.size(); i++) {
-        enorm[i] = 2.0f / (filter_freqs[i + 2] - filter_freqs[i]);
-    }
-
-    for (size_t row = 0; row < mel_filters.size(); row++) {
-        for (size_t col = 0; col < mel_filters[0].size(); col++) {
-            mel_filters[row][col] *= enorm[col];
-        }
-    }
-
-    return mel_filters;
-}
-
 // In FFT, we frequently use sine and cosine operations with the same values.
 // We can use precalculated values to speed up the process.
 void fill_sin_cos_table(std::vector<float>& sin_vals, std::vector<float>& cos_vals, const size_t n_fft) {
@@ -461,6 +423,44 @@ WhisperFeatures mel_spectrogram_convert_audio(const std::vector<float>& raw_spee
 
 namespace ov {
 namespace genai {
+
+std::vector<std::vector<float>> mel_filter_bank(const int64_t num_frequency_bins,
+                                                const int64_t num_mel_filters,
+                                                const int64_t sampling_rate,
+                                                const float min_frequency,
+                                                const float max_frequency) {
+    OPENVINO_ASSERT(max_frequency <= (sampling_rate / 2), "max_frequency should be less or equal sampling_rate / 2");
+
+    const float mel_min = hertz_to_mel(min_frequency);
+    const float mel_max = hertz_to_mel(max_frequency);
+
+    const float mel_freqs_step = (mel_max - mel_min) / float(num_mel_filters + 1);
+    std::vector<float> filter_freqs(num_mel_filters + 2);
+    for (size_t i = 0; i < filter_freqs.size(); i++) {
+        filter_freqs[i] = mel_to_hertz(mel_min + i * mel_freqs_step);
+    }
+
+    std::vector<float> fft_freqs(num_frequency_bins);
+    const float fft_freq_step = float(sampling_rate / 2) / float(num_frequency_bins - 1);
+    for (size_t i = 0; i < num_frequency_bins; i++) {
+        fft_freqs[i] = i * fft_freq_step;
+    }
+
+    auto mel_filters = create_triangular_filter_bank(fft_freqs, filter_freqs);
+
+    std::vector<float> enorm(num_mel_filters);
+    for (size_t i = 0; i < enorm.size(); i++) {
+        enorm[i] = 2.0f / (filter_freqs[i + 2] - filter_freqs[i]);
+    }
+
+    for (size_t row = 0; row < mel_filters.size(); row++) {
+        for (size_t col = 0; col < mel_filters[0].size(); col++) {
+            mel_filters[row][col] *= enorm[col];
+        }
+    }
+
+    return mel_filters;
+}
 
 std::vector<float> WhisperFeatures::get_data_with_offset(const size_t frame_offset, const size_t min_frames) {
     OPENVINO_ASSERT(n_frames > frame_offset);

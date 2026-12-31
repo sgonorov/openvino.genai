@@ -481,6 +481,45 @@ def test_native_exporters_are_found_through_their_registration():
     assert get_native_exporter(None, None) is None
 
 
+def test_minicpmo_exporter_supports_only_the_4_5_generation(tmp_path):
+    from openvino_genai._cli.exporters.minicpmo import MiniCPMOExporter
+
+    model_dir = _checkpoint(tmp_path, "minicpmo")
+    (model_dir / "config.json").write_text(json.dumps({"model_type": "minicpmo", "version": "4.5"}))
+    assert cli_main.native_exporter_for_model(str(model_dir)) == ("minicpmo", MiniCPMOExporter)
+    # Older generations have other speech modules, they stay on the optimum-intel fallback.
+    (model_dir / "config.json").write_text(json.dumps({"model_type": "minicpmo", "version": 2.6}))
+    assert cli_main.native_exporter_for_model(str(model_dir)) == ("minicpmo", None)
+
+
+def test_native_export_reexecutes_with_extra_requirements(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(uv_env, "is_satisfied", lambda requirement: requirement.startswith("transformers"))
+    monkeypatch.setattr(uv_env, "reexec_with", lambda requirements, argv: calls.append(requirements) or 0)
+    model_dir = _checkpoint(tmp_path, "minicpmo")
+    (model_dir / "config.json").write_text(json.dumps({"model_type": "minicpmo", "version": "4.5"}))
+
+    assert cli_main.main(["export", "-m", str(model_dir), "--trust-remote-code", str(tmp_path / "out")]) == 0
+    # Only the missing requirements are overlaid.
+    assert calls == [["minicpmo-utils[all]==1.0.6"]]
+
+
+def test_minicpmo_hub_download_includes_the_vocoder():
+    from huggingface_hub.utils import filter_repo_objects
+    from openvino_genai._cli.exporters.minicpmo import export as minicpmo
+
+    files = [
+        "config.json",
+        "model-00001-of-00004.safetensors",
+        "modeling_minicpmo.py",
+        "merges.txt",
+        "assets/token2wav/flow.pt",
+        "assets/token2wav/campplus.onnx",
+        "assets/system_ref_audio.wav",
+    ]
+    assert set(filter_repo_objects(files, allow_patterns=minicpmo._ALLOW_PATTERNS)) == set(files)
+
+
 def test_register_exporter_rejects_a_second_exporter_for_a_model_type(monkeypatch):
     from openvino_genai._cli.exporters import base
 

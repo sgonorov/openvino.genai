@@ -13,6 +13,7 @@ from utils.network import retry_request
 
 # Tiny checkpoints of the model types genai-cli exports natively.
 SUPPORTED_ARCHITECTURES = {
+    "minicpmo": "<hf-org>/tiny-random-minicpmo-TODO",
     "molmo2": "optimum-intel-internal-testing/tiny-random-molmo2",
 }
 
@@ -27,6 +28,29 @@ TASK_SUBMODELS = {
         "openvino_vision_embeddings_model.xml",
     ),
 }
+
+# Model types with more IRs than their task has in common, here audio input and speech output.
+MODEL_SUBMODELS = {
+    "minicpmo": (
+        *TASK_SUBMODELS["image-text-to-text"],
+        "openvino_resampler_model.xml",
+        "openvino_audio_encoder_model.xml",
+        "openvino_tts_model.xml",
+        "openvino_tts_text_embeddings_model.xml",
+        "openvino_tts_audio_embeddings_model.xml",
+        "openvino_tts_projector_model.xml",
+        "openvino_speech_code_encoder_model.xml",
+        "openvino_speaker_encoder_model.xml",
+        "openvino_flow_encoder_model.xml",
+        "openvino_flow_estimator_model.xml",
+        "openvino_hift_model.xml",
+    ),
+}
+
+
+def submodels(model_type: str, task: str) -> tuple[str, ...]:
+    return MODEL_SUBMODELS.get(model_type, TASK_SUBMODELS[task])
+
 
 EXPORTS = [
     (model_type, task) for model_type in SUPPORTED_ARCHITECTURES for task in get_native_exporter(model_type, None).TASKS

@@ -18,6 +18,7 @@
 #include "visual_language/phi3_vision/classes.hpp"
 #include "visual_language/phi4mm/classes.hpp"
 #include "visual_language/minicpm/classes.hpp"
+#include "visual_language/minicpmo/classes.hpp"
 #include "visual_language/llava/classes.hpp"
 #include "visual_language/nanollava/classes.hpp"
 #include "visual_language/llava_next/classes.hpp"
@@ -342,7 +343,12 @@ InputsEmbedder::InputsEmbedder(const VLMModelSource& source,
     auto vlm_config = utils::from_config_json_if_exists<VLMConfig>(source.get_config_dir(), "config.json");
 
     if (vlm_config.model_type == VLMModelType::MINICPM) {
-        m_impl = std::make_shared<InputsEmbedderMiniCPM>(vlm_config, source, tokenizer, device, device_config);
+        // MiniCPM-o shares the model type with MiniCPM-V and adds speech.
+        if (source.has_model("audio_encoder") || vlm_config.enable_audio_output) {
+            m_impl = std::make_shared<InputsEmbedderMiniCPMO>(vlm_config, source, tokenizer, device, device_config);
+        } else {
+            m_impl = std::make_shared<InputsEmbedderMiniCPM>(vlm_config, source, tokenizer, device, device_config);
+        }
     } else if (
         vlm_config.model_type == VLMModelType::MINICPMV4_6 ||
         vlm_config.model_type == VLMModelType::MINICPM_OCR
@@ -543,6 +549,10 @@ void InputsEmbedder::update_chat_history(const std::string& decoded_results, con
 
 void InputsEmbedder::set_prompt_formatting(PromptFormatting prompt_formatting) {
     m_impl->set_prompt_formatting(prompt_formatting);
+}
+
+void InputsEmbedder::set_speech_reply(bool speech_reply) {
+    m_impl->set_speech_reply(speech_reply);
 }
 
 void InputsEmbedder::finish_chat() {

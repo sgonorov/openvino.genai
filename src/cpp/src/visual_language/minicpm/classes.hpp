@@ -52,6 +52,10 @@ class InputsEmbedderMiniCPM : public InputsEmbedder::IInputsEmbedder {
 
     ov::Tensor resample_video_group(const EncodedVideo& video, size_t group_index, size_t pad_to_max);
 
+protected:
+    // Token ids of the last prompt given to get_inputs_embeds().
+    std::vector<int64_t> m_last_input_ids;
+
 public:
     InputsEmbedderMiniCPM(const VLMConfig& vlm_config,
                           const VLMModelSource& source,

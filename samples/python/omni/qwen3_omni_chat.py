@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Omni multimodal chat sample for Qwen3-Omni and LFM3-Omni.
+Omni multimodal chat sample for Qwen3-Omni, LFM3-Omni and MiniCPM-o 4.5.
 
 Preview: the OmniPipeline API (OmniPipeline and related types) is a preview feature
 and is subject to change in future releases.
@@ -95,7 +95,7 @@ def read_video(path: str, num_frames: int = 8) -> tuple[Tensor, openvino_genai.V
     return Tensor(np.array(frames)), video_metadata
 
 
-# Qwen3-Omni and LFM3-Omni speech output is 24kHz mono PCM.
+# Qwen3-Omni, LFM3-Omni and MiniCPM-o speech output is 24kHz mono PCM.
 SPEECH_SAMPLE_RATE = 24000
 
 
@@ -113,7 +113,7 @@ def write_speech_chunk(speech_file: sf.SoundFile, audio_chunk: Tensor) -> openvi
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Qwen3-Omni and LFM3-Omni multimodal chat")
+    parser = argparse.ArgumentParser(description="Qwen3-Omni, LFM3-Omni and MiniCPM-o multimodal chat")
     parser.add_argument("model_dir", help="Path to the OpenVINO model directory")
     parser.add_argument(
         "image_dir",
@@ -143,7 +143,8 @@ def main() -> None:
     text_config.max_new_tokens = 256
     # Qwen3-Omni: hand the thinker's tokens and hidden states to the talker as they are produced, so
     # the first speech chunk reaches the speech streamer before the text is complete. LFM3-Omni
-    # decodes speech together with the text, so the flag changes nothing for it.
+    # decodes speech together with the text, and MiniCPM-o speaks after the answer is complete, so the
+    # flag changes nothing for them.
     text_config.stream_text2speech = True
 
     talker_speech_config = openvino_genai.OmniTalkerSpeechConfig(args.model_dir)
@@ -151,6 +152,7 @@ def main() -> None:
     # Leaving speaker empty selects the model's default voice. Qwen3-Omni voices vary by checkpoint
     # (e.g. MoE exposes "Ethan", "Chelsie", "Aiden", "Cherry"); the full list is in
     # talker_config.speaker_id of the model's config.json. LFM3-Omni takes the voice from the system prompt.
+    # MiniCPM-o has only the voice shipped with the model.
 
     video_tensor, video_metadata = read_video(args.video)
     videos = [video_tensor]

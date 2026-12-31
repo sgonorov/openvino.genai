@@ -376,7 +376,8 @@ export type GenericGenerationConfig = {
    * the same talker `rng_seed` so is the waveform, unless the thinker generates an `<|im_start|>`
    * token. With `stop_strings`, a token reaches the talker only once no stop string can remove it,
    * which delays speech by the token length of the longest stop string. Has no effect on LFM3-Omni:
-   * it has no talker and decodes speech together with the text. */
+   * it has no talker and decodes speech together with the text, nor on MiniCPM-o, whose talker speaks
+   * after the answer is complete. */
   stream_text2speech?: boolean;
 };
 

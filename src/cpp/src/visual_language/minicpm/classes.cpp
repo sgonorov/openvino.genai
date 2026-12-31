@@ -282,8 +282,29 @@ ov::Tensor preprocess_for_encoder(const ov::Tensor& images, size_t kernel) {
     return permuted_tensor;
 }
 
-// torch.bucketize(fractional_coords, boundaries, right=True)
-std::vector<int64_t> bucket_size_right(const std::vector<float>& fractional_coords, const std::vector<float>& boundaries) {
+// torch.arange(start, end, step) in float32 as PyTorch computes it on AVX2 CPUs: blocks of 16 values are filled by two
+// 8-wide vectors, each starting from a float base, and the remainder is computed in double precision. The position ids
+// are bucketized with it, so a different rounding moves patches which lie exactly on a bucket boundary.
+std::vector<float> torch_arange(double start, double end, double step) {
+    constexpr size_t VECTOR_SIZE = 8;
+    const size_t size = static_cast<size_t>(std::ceil((end - start) / step));
+    const size_t vectorized_size = size - size % (2 * VECTOR_SIZE);
+    std::vector<float> values(size);
+    for (size_t i = 0; i < size; ++i) {
+        if (i < vectorized_size) {
+            const size_t lane = i % VECTOR_SIZE;
+            const float base = static_cast<float>(start + static_cast<double>(i - lane) * step);
+            values[i] = static_cast<float>(static_cast<double>(base) + static_cast<double>(lane) * step);
+        } else {
+            values[i] = static_cast<float>(start + static_cast<double>(i) * step);
+        }
+    }
+    return values;
+}
+
+// torch.bucketize(torch.arange(0, 1 - 1e-6, 1 / num_patches), boundaries, right=True)
+std::vector<int64_t> bucketize_positions(size_t num_patches, const std::vector<float>& boundaries) {
+    const std::vector<float> fractional_coords = torch_arange(0.0, 1.0 - 1e-6, 1.0 / num_patches);
     std::vector<int64_t> bucket_coords(fractional_coords.size());
     std::transform(fractional_coords.begin(), fractional_coords.end(), bucket_coords.begin(), [&boundaries](float fractional_coord) {
         return std::distance(boundaries.begin(), std::upper_bound(boundaries.begin(), boundaries.end(), fractional_coord));
@@ -300,11 +321,8 @@ ov::Tensor prepare_vis_position_ids(
     size_t batch_size = pixel_values.get_shape().at(0);
     size_t max_im_h = pixel_values.get_shape().at(2), max_im_w = pixel_values.get_shape().at(3);
     size_t max_nb_patches_h = max_im_h / patch_size, max_nb_patches_w = max_im_w / patch_size;
-    std::vector<float> boundaries(num_patches_per_side - 1);
-    std::iota(boundaries.begin(), boundaries.end(), 1.0f);
-    std::transform(boundaries.begin(), boundaries.end(), boundaries.begin(), [num_patches_per_side](float val) {
-        return val / num_patches_per_side;
-    });
+    const double boundary_step = 1.0 / num_patches_per_side;
+    const std::vector<float> boundaries = torch_arange(boundary_step, 1.0, boundary_step);
     size_t position_ids_batch_elem = max_nb_patches_h * max_nb_patches_w;
     ov::Tensor position_ids{ov::element::i64, {batch_size, position_ids_batch_elem}};
     int64_t* res_data = position_ids.data<int64_t>();
@@ -314,19 +332,8 @@ ov::Tensor prepare_vis_position_ids(
         size_t nb_patches_h = tgt_sizes.at(batch_idx).height;
         size_t nb_patches_w = tgt_sizes.at(batch_idx).width;
 
-        std::vector<float> fractional_coords_h(nb_patches_h);
-        std::iota(fractional_coords_h.begin(), fractional_coords_h.end(), 0.0f);
-        std::transform(fractional_coords_h.begin(), fractional_coords_h.end(), fractional_coords_h.begin(), [nb_patches_h](float val) {
-            return val / nb_patches_h;
-        });
-        std::vector<float> fractional_coords_w(nb_patches_w);
-        std::iota(fractional_coords_w.begin(), fractional_coords_w.end(), 0.0f);
-        std::transform(fractional_coords_w.begin(), fractional_coords_w.end(), fractional_coords_w.begin(), [nb_patches_w](float val) {
-            return val / nb_patches_w;
-        });
-
-        std::vector<int64_t> bucket_coords_h = bucket_size_right(fractional_coords_h, boundaries);
-        std::vector<int64_t> bucket_coords_w = bucket_size_right(fractional_coords_w, boundaries);
+        const std::vector<int64_t> bucket_coords_h = bucketize_positions(nb_patches_h, boundaries);
+        const std::vector<int64_t> bucket_coords_w = bucketize_positions(nb_patches_w, boundaries);
 
         std::vector<int64_t> pos_ids(bucket_coords_h.size() * bucket_coords_w.size());
         for (size_t col = 0; col < bucket_coords_h.size(); ++col) {
@@ -845,6 +852,7 @@ ov::Tensor InputsEmbedderMiniCPM::get_inputs_embeds(
     }
 
     ov::Tensor encoded_input = get_encoded_input_ids(prompt, metrics);
+    m_last_input_ids.assign(encoded_input.data<int64_t>(), encoded_input.data<int64_t>() + encoded_input.get_size());
     CircularBufferQueueElementGuard<EmbeddingsRequest> embeddings_request_guard(m_embedding->get_request_queue().get());
     EmbeddingsRequest& req = embeddings_request_guard.get();
     ov::Tensor inputs_embeds = get_text_embedding(req, encoded_input, metrics);

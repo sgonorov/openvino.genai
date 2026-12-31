@@ -25,6 +25,8 @@ constexpr float PREEMPHASIS_COEFFICIENT = 0.97f;
 // FunASR hardcodes the standard Hamming window as 0.54 - 0.46 * cos(2 * PI * n / (N - 1)).
 constexpr float HAMMING_OFFSET = 0.54f;
 constexpr float HAMMING_COSINE_SCALE = 0.46f;
+// The Povey window is a symmetric Hann window raised to this power.
+constexpr float POVEY_EXPONENT = 0.85f;
 
 float mel_scale(const float frequency) {
     return 1127.0f * std::log1p(frequency / 700.0f);
@@ -84,7 +86,8 @@ void compute_fbank(const float* samples,
                    const size_t frame_count,
                    const size_t frame_length,
                    const float dither,
-                   float* output) {
+                   float* output,
+                   const Window window_type) {
     OPENVINO_ASSERT(frame_length >= 2 && frame_length <= FRAME_LENGTH,
                     "Filter-bank frame length must be in [2, ",
                     FRAME_LENGTH,
@@ -121,8 +124,10 @@ void compute_fbank(const float* samples,
         for (size_t sample = 0; sample < frame_length; ++sample) {
             const float current = scaled[sample] - mean;
             const float previous = sample == 0 ? current : scaled[sample - 1] - mean;
-            const float window =
-                HAMMING_OFFSET - HAMMING_COSINE_SCALE * std::cos(2.0f * PI * sample / (frame_length - 1));
+            const float cosine = std::cos(2.0f * PI * sample / (frame_length - 1));
+            const float window = window_type == Window::HAMMING
+                                     ? HAMMING_OFFSET - HAMMING_COSINE_SCALE * cosine
+                                     : std::pow(0.5f - 0.5f * cosine, POVEY_EXPONENT);
             spectrum[sample] = (current - PREEMPHASIS_COEFFICIENT * previous) * window;
         }
         fft(spectrum);

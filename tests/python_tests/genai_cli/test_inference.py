@@ -32,6 +32,10 @@ F32_CONFIG = {"INFERENCE_PRECISION_HINT": "f32", "KV_CACHE_PRECISION": "f32"}
 REFERENCES = {
     "image-text-to-text": Path(__file__).parent / "references" / "image_text_to_text.py",
 }
+# Model types whose reference cannot be computed by the script of their task.
+MODEL_REFERENCES = {
+    "minicpmo": Path(__file__).parent / "references" / "minicpmo.py",
+}
 
 
 class _TokenCollector(StreamerBase):
@@ -84,7 +88,15 @@ def compared_export(request, tmp_path_factory) -> tuple[str, Path, Path, dict]:
     python, env = _python_with_transformers(get_native_exporter(model_type, None).TRANSFORMERS_VERSION)
     reference = tmp_path / "reference.json"
     subprocess.run(
-        [*python, REFERENCES[task], str(model_dir), str(image), PROMPT, str(MAX_NEW_TOKENS), str(reference)],
+        [
+            *python,
+            MODEL_REFERENCES.get(model_type, REFERENCES[task]),
+            str(model_dir),
+            str(image),
+            PROMPT,
+            str(MAX_NEW_TOKENS),
+            str(reference),
+        ],
         check=True,
         env=env,
     )

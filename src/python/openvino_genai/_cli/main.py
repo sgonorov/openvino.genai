@@ -90,7 +90,16 @@ def _native_exporter_for_config(config: dict | None, library: str | None):
     from openvino_genai._cli.exporters import get_native_exporter
 
     model_type = config.get("model_type") if config else None
-    return model_type, get_native_exporter(model_type, library)
+    exporter_cls = get_native_exporter(model_type, library)
+    if exporter_cls is not None and not exporter_cls.supports(config):
+        exporter_cls = None
+    return model_type, exporter_cls
+
+
+def _distribution_names(requirements: list[str]) -> list[str]:
+    from packaging.requirements import Requirement
+
+    return [Requirement(requirement).name for requirement in requirements]
 
 
 def _export_openvino(parser: ArgumentParser, args, argv: list[str], export_argv: list[str]) -> int:
@@ -107,13 +116,11 @@ def _export_openvino(parser: ArgumentParser, args, argv: list[str], export_argv:
         exporter_cls.validate_args(args)
     except ValueError as error:
         parser.error(str(error))
-    transformers_requirement = f"transformers=={exporter_cls.TRANSFORMERS_VERSION}"
-    if not is_satisfied(transformers_requirement):
-        logger.info(
-            f"`{model_type}` is exported with {transformers_requirement}, "
-            f"transformers {installed_version('transformers')} is installed."
-        )
-        return reexec_with([transformers_requirement], argv)
+    requirements = [f"transformers=={exporter_cls.TRANSFORMERS_VERSION}", *exporter_cls.EXTRA_REQUIREMENTS]
+    if missing := [requirement for requirement in requirements if not is_satisfied(requirement)]:
+        installed = ", ".join(installed_version(name) or "none" for name in _distribution_names(missing))
+        logger.info(f"`{model_type}` is exported with {', '.join(missing)}, installed: {installed}.")
+        return reexec_with(missing, argv)
 
     logger.info(
         f"Exporting `{model_type}` with the native genai-cli exporter (transformers {installed_version('transformers')})"

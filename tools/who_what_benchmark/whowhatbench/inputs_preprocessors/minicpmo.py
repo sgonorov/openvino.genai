@@ -46,7 +46,11 @@ class MiniCPMOInputsPreprocessor(VLMInputsPreprocessor):
         if image:
             if not isinstance(image, list):
                 image = [image]
-            im_suffix = "(<image>./</image>)" * len(image) + "\n"
+            # MiniCPM-o 4.5 and newer use a bare tag per image, older versions wrap the tag in parentheses.
+            if float(getattr(config, "version", 0) or 0) >= 4.5:
+                im_suffix = "<image>./</image>\n" * len(image)
+            else:
+                im_suffix = "(<image>./</image>)" * len(image) + "\n"
 
         new_message = {"role": "user", "content": im_suffix + text}
         if self.chat_mode:

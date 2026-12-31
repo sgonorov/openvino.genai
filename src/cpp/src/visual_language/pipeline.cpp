@@ -21,6 +21,7 @@
 #include "visual_language/continuous_batching_adapter.hpp"
 #include "visual_language/embedding_model.hpp"
 #include "visual_language/inputs_embedder.hpp"
+#include "visual_language/minicpmo/classes.hpp"
 #include "visual_language/lfm3_omni/speech_engine.hpp"
 #include "visual_language/pipeline_base.hpp"
 #include "visual_language/embeddings_registry.hpp"
@@ -62,7 +63,7 @@ void update_npu_properties(const std::filesystem::path& models_dir, ov::AnyMap& 
 
 void npu_auto_default_properties(ov::AnyMap& device_properties) {
     auto auto_properties = utils::pop_or_default<ov::AnyMap>(device_properties, "AUTO", {});
-    auto_properties.insert(ov::device::priorities("CPU"));
+    auto_properties.insert(ov::device::priorities("GPU,CPU"));
     auto_properties.insert(ov::intel_auto::enable_startup_fallback(false));
 
     device_properties["AUTO"] = auto_properties;
@@ -1234,6 +1235,7 @@ VLMPipeline::VLMPipeline(
         auto language_model_path = models_dir / "openvino_language_model.xml";
         auto language_model = utils::singleton_core().read_model(
             language_model_path, {}, utils::get_model_properties(properties, "language_model"));
+        add_speech_hidden_states_output(language_model, models_dir);
         const auto default_scheduler =
             get_vlm_scheduler_config(user_properties, utils::has_input(language_model, "token_type_ids"));
 
@@ -1296,6 +1298,7 @@ VLMPipeline::VLMPipeline(
         utils::extract_extensions_to_core(properties);
         const auto& [model_str, weights] = utils::get_model_weights_pair(models_map, "language");
         auto language_model = utils::singleton_core().read_model(model_str, weights);
+        add_speech_hidden_states_output(language_model, config_dir_path);
         const auto default_scheduler =
             get_vlm_scheduler_config(user_properties, utils::has_input(language_model, "token_type_ids"));
 

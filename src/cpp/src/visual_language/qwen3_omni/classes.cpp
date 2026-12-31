@@ -587,41 +587,15 @@ void expand_audio_tags(std::string& prompt,
     const std::string native_tag = std::string(qwen3_omni::AUDIO_START_TAG) +
                                    std::string(qwen3_omni::AUDIO_PAD_TAG) + std::string(qwen3_omni::AUDIO_END_TAG);
 
-    size_t searched_pos = 0;
-    for (size_t k = 0; k < audios_sequence.size(); k++) {
-        const size_t relative_id = audios_sequence[k] - base_audio_id;
-        OPENVINO_ASSERT(relative_id < audios.size(),
-                        "Audio index ",
-                        audios_sequence[k],
-                        " is out of range for ",
-                        audios.size(),
-                        " provided audios.");
-
-        const size_t pos = prompt.find(native_tag, searched_pos);
-        OPENVINO_ASSERT(pos != std::string::npos,
-                        "Expected ",
-                        audios_sequence.size(),
-                        " native audio tags in the prompt but found only ",
-                        k,
-                        ".");
-
-        std::string expanded;
-        const size_t pad_count = audios[relative_id].num_audio_tokens;
-        expanded.reserve(qwen3_omni::AUDIO_START_TAG.size() + qwen3_omni::AUDIO_PAD_TAG.size() * pad_count +
-                         qwen3_omni::AUDIO_END_TAG.size());
-        expanded.append(qwen3_omni::AUDIO_START_TAG);
-        for (size_t i = 0; i < pad_count; i++) {
-            expanded.append(qwen3_omni::AUDIO_PAD_TAG);
-        }
-        expanded.append(qwen3_omni::AUDIO_END_TAG);
-
-        prompt.replace(pos, native_tag.length(), expanded);
-        // Resume past what we just wrote. Restarting from 0 would re-find this same tag whenever
-        // pad_count == 1, because the expansion is then byte-identical to the tag.
-        searched_pos = pos + expanded.length();
-    }
+    vlm_utils::expand_audio_tags(prompt,
+                                 native_tag,
+                                 qwen3_omni::AUDIO_START_TAG,
+                                 qwen3_omni::AUDIO_PAD_TAG,
+                                 qwen3_omni::AUDIO_END_TAG,
+                                 audios,
+                                 audios_sequence,
+                                 base_audio_id);
 }
-
 
 }  // namespace qwen3_omni
 
