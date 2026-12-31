@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "omni/speech_pipeline_base.hpp"
 #include "openvino/genai/common_types.hpp"
 #include "openvino/genai/omni/speech_streamer_base.hpp"
 #include "openvino/genai/omni/talker.hpp"
@@ -92,7 +93,7 @@ ov::Tensor trim_code2wav_waveform(const ov::Tensor& waveform, size_t padded_samp
 
 /// @brief Speech generation pipeline for Qwen3-Omni.
 /// Runs Talker + CodePredictor + Code2Wav after the Thinker completes text generation.
-class Qwen3OmniSpeechPipeline {
+class Qwen3OmniSpeechPipeline : public OmniSpeechPipelineBase {
 public:
     Qwen3OmniSpeechPipeline(const std::filesystem::path& model_dir,
                             const VLMConfig& config,
@@ -115,9 +116,11 @@ public:
                             const ov::AnyMap& properties);
 
     /// @brief Check if all speech models were loaded successfully.
-    bool is_available() const {
+    bool is_available() const override {
         return m_talker_available;
     }
+
+    void validate_config(const OmniTalkerSpeechConfig& config) const override;
 
     /// @brief Generate speech from thinker generation results.
     /// @param full_token_ids All token IDs from the full sequence (prompt + generated).
@@ -134,7 +137,7 @@ public:
     TalkerResults generate_speech(const std::vector<int64_t>& full_token_ids,
                                  const std::vector<ov::Tensor>& all_intermediate_hidden_states,
                                  const OmniSpeechStreamerVariant& speech_streamer,
-                                 const OmniTalkerSpeechConfig& talker_speech_config);
+                                 const OmniTalkerSpeechConfig& talker_speech_config) override;
 
     /// @brief Generate speech from a live thinker -> talker bridge instead of a finished result.
     ///
@@ -154,7 +157,7 @@ public:
     /// @param talker_speech_config @see the overload above.
     TalkerResults generate_speech(const std::shared_ptr<OmniTextSourceBase>& text_source,
                                  const OmniSpeechStreamerVariant& speech_streamer,
-                                 const OmniTalkerSpeechConfig& talker_speech_config);
+                                 const OmniTalkerSpeechConfig& talker_speech_config) override;
 
     /// @brief Source of the projected text row the talker adds to its input at each decode step.
     ///
@@ -176,11 +179,11 @@ public:
     /// has no `talker_config.speaker_id` or the name doesn't match. Tensor shape is
     /// `[1, 1, talker_hidden_size]`, f32. Use to blend voices: weight-sum two named embeddings
     /// and assign the result to `OmniTalkerSpeechConfig::speaker` (the Tensor alternative).
-    ov::Tensor get_speaker_embedding(const std::string& name) const;
+    ov::Tensor get_speaker_embedding(const std::string& name) const override;
 
     /// @brief List names of speakers available in the loaded model's `talker_config.speaker_id`.
     /// Returns an empty vector when the model exposes no named speakers.
-    std::vector<std::string> list_speakers() const;
+    std::vector<std::string> list_speakers() const override;
 
 private:
     /// @brief Accumulates the thinker -> talker bridge into absolutely-indexed token and hidden-state

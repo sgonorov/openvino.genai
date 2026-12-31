@@ -147,6 +147,9 @@ public:
 
     void set_prompt_formatting(PromptFormatting prompt_formatting);
 
+    // Whether the next prompt asks for an answer that is also spoken.
+    void set_speech_reply(bool speech_reply);
+
     // finishes chat and clears a chat history
     void finish_chat();
 
@@ -217,6 +220,8 @@ private:
         bool m_add_special_tokens = true;
         // True, if m_add_special_tokens was set, otherwise default behaviour is used
         bool m_add_special_tokens_is_set = false;
+        // Set for a request which also wants the answer spoken
+        bool m_speech_reply = false;
         // position ids
         ov::Tensor m_position_ids;
         int64_t m_rope_delta = 0;
@@ -336,6 +341,10 @@ private:
          * @return An ov::Tensor containing the encoded token IDs of the prompt.
          */
         ov::Tensor encode_prompt(const std::string& original_prompt);
+
+        void set_speech_reply(bool speech_reply) {
+            m_speech_reply = speech_reply;
+        }
 
         void set_add_special_tokens(bool value) {
             m_add_special_tokens = value;
@@ -481,6 +490,7 @@ private:
 
     friend class InputsEmbedderMiniCPM;
     friend class InputsEmbedderMiniCPMV4_6;
+    friend class InputsEmbedderMiniCPMO;
     friend class InputsEmbedderLLaVA;
     friend class InputsEmbedderNanoLLaVA;
     friend class InputsEmbedderLLaVANext;

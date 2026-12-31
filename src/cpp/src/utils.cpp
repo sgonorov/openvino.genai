@@ -1051,6 +1051,15 @@ void validate_vlm_model_properties(const ov::AnyMap& properties) {
         "depth_decoder",
         "audio_out_embeddings",
         "audio_decoder",
+        "tts",
+        "tts_text_embeddings",
+        "tts_audio_embeddings",
+        "tts_projector",
+        "flow_encoder",
+        "flow_estimator",
+        "hift",
+        "speaker_encoder",
+        "speech_code_encoder",
     };
     const auto it = properties.find(PER_MODEL_PROPERTIES);
     if (it == properties.end()) {

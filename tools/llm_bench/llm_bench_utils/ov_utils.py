@@ -738,7 +738,9 @@ def get_vlm_processor(model_path):
         preprocessors = {"processor": None, "tokenizer": tokenizer, "config": config}
     else:
         processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=remote_code)
-        preprocessors = {"processor": processor, "tokenizer": processor, "config": config}
+        # Some remote-code processors, such as MiniCPM-o, don't forward decoding to their tokenizer.
+        tokenizer = processor if hasattr(processor, "batch_decode") else processor.tokenizer
+        preprocessors = {"processor": processor, "tokenizer": tokenizer, "config": config}
     return preprocessors
 
 

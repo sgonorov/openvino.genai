@@ -202,6 +202,12 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> m_impl;
+
+    /// @brief Throw if the loaded speech model cannot honor a field, before the language model runs.
+    void validate_speech_config(const OmniTalkerSpeechConfig& config) const;
+    /// @brief Whether the loaded speech model can start from a text stream (stream_text2speech).
+    bool supports_text_streaming() const;
+    friend class OmniPipeline;
 };
 
 }  // namespace ov::genai

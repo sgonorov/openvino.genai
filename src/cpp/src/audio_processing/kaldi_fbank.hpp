@@ -12,8 +12,11 @@ constexpr size_t FRAME_LENGTH = 400;
 constexpr size_t FRAME_SHIFT = 160;
 constexpr size_t MEL_BINS = 80;
 
+/// Analysis window: HAMMING is the FunASR preset, POVEY is the Kaldi and torchaudio default.
+enum class Window { HAMMING, POVEY };
+
 /**
- * Computes Kaldi-compatible log-Mel features using the FunASR preset.
+ * Computes Kaldi-compatible log-Mel features, by default with the FunASR preset.
  *
  * @param samples Normalized mono audio sampled at SAMPLING_RATE.
  * Requires (frame_count - 1) * FRAME_SHIFT + frame_length samples when frame_count > 0.
@@ -23,9 +26,15 @@ constexpr size_t MEL_BINS = 80;
  * Zero disables dither and allows equivalent block-wise extraction.
  * Nonzero dither is reseeded on every call.
  * @param output Caller-owned buffer of frame_count * MEL_BINS values.
+ * @param window_type Analysis window.
  *
  * Buffer sizes are not checked.
  */
-void compute_fbank(const float* samples, size_t frame_count, size_t frame_length, float dither, float* output);
+void compute_fbank(const float* samples,
+                   size_t frame_count,
+                   size_t frame_length,
+                   float dither,
+                   float* output,
+                   Window window_type = Window::HAMMING);
 
 }  // namespace ov::genai::audio_processing::kaldi_fbank

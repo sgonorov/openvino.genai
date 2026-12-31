@@ -18,7 +18,7 @@
 #include "visual_language_chat/load_video.hpp"
 
 namespace {
-constexpr uint32_t SPEECH_SAMPLE_RATE = 24000;  // Qwen3-Omni and LFM3-Omni speech output is 24kHz mono PCM.
+constexpr uint32_t SPEECH_SAMPLE_RATE = 24000;  // Omni speech output is 24kHz mono PCM.
 
 ov::genai::StreamingStatus print_subword(std::string&& subword) {
     std::cout << subword << std::flush;
@@ -52,13 +52,14 @@ int main(int argc, char* argv[]) try {
     text_config.max_new_tokens = 256;
     // Qwen3-Omni: hand the thinker's tokens and hidden states to the talker as they are produced, so
     // the first speech chunk reaches the speech streamer before the text is complete. LFM3-Omni
-    // decodes speech together with the text, so the flag changes nothing for it.
+    // decodes speech together with the text, and MiniCPM-o speaks after the answer is complete, so the
+    // flag changes nothing for them.
     text_config.stream_text2speech = true;
 
     ov::genai::OmniTalkerSpeechConfig talker_speech_config(models_path);
     talker_speech_config.return_audio = true;
     // Leaving talker_speech_config.speaker empty selects the model's default voice. Qwen3-Omni
-    // voices vary by checkpoint; LFM3-Omni takes the voice from the system prompt.
+    // voices vary by checkpoint; LFM3-Omni takes the voice from the system prompt; MiniCPM-o has one voice.
 
     std::vector<ov::Tensor> rgbs = utils::load_images(argv[2]);
 

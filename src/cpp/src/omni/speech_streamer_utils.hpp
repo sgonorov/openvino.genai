@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -11,6 +12,7 @@
 
 #include "logger.hpp"
 #include "openvino/genai/omni/speech_streamer_base.hpp"
+#include "openvino/genai/omni/talker_results.hpp"
 #include "openvino/runtime/tensor.hpp"
 
 namespace ov::genai {
@@ -89,5 +91,18 @@ private:
     const OmniSpeechStreamerVariant& m_streamer;
     bool m_is_active;
 };
+
+/// @brief Wrap a finished waveform (or nothing) into TalkerResults, stamping how long the call took.
+inline TalkerResults build_speech_result(ov::Tensor waveform, std::chrono::steady_clock::time_point start_time) {
+    TalkerResults result;
+    if (waveform && waveform.get_size() > 0) {
+        result.perf_metrics.num_generated_samples = waveform.get_size();
+        result.waveforms.push_back(std::move(waveform));
+    }
+    const auto duration_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time).count();
+    result.perf_metrics.generation_time_ms = static_cast<float>(duration_us) / 1000.0f;
+    return result;
+}
 
 }  // namespace ov::genai

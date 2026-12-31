@@ -2,7 +2,7 @@
 
 > **Preview:** The Qwen3-Omni API (`OmniPipeline` and related types) is a preview feature and is subject to change in future releases.
 
-This example demonstrates interactive multimodal chat with Qwen3-Omni and LFM3-Omni models: text, image, audio, and video input producing text and optionally synthesized speech output. The sample features `openvino_genai.OmniPipeline` and configures it for the chat scenario using the `ChatHistory` API.
+This example demonstrates interactive multimodal chat with Qwen3-Omni, LFM3-Omni and MiniCPM-o 4.5 models: text, image, audio, and video input producing text and optionally synthesized speech output. The sample features `openvino_genai.OmniPipeline` and configures it for the chat scenario using the `ChatHistory` API.
 
 The following are sample files:
  - [`qwen3_omni_chat.py`](./qwen3_omni_chat.py) demonstrates multimodal chat with optional speech synthesis.
@@ -22,7 +22,8 @@ pip install "optimum-intel @ git+https://github.com/huggingface/optimum-intel.gi
 ```
 
 Then export a Qwen3-Omni or LFM3-Omni model to OpenVINO format using the Optimum Intel CLI or Python API. LFM3-Omni export
-notes are in [Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#lfm3-omni-notes).
+notes are in [Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#lfm3-omni-notes),
+MiniCPM-o 4.5 export notes in [Supported Models](https://openvinotoolkit.github.io/openvino.genai/docs/supported-models/#minicpm-o-notes).
 
 Install [deployment-requirements.txt](../../deployment-requirements.txt) via `pip install -r ../../deployment-requirements.txt` to run the sample.
 
@@ -49,7 +50,7 @@ python qwen3_omni_chat.py <MODEL_DIR> <IMAGE_FILE_OR_DIR> <VIDEO_FILE> [--audio 
 ```
 
 **Parameters:**
-- `<MODEL_DIR>` — Path to the exported Qwen3-Omni or LFM3-Omni OpenVINO model directory.
+- `<MODEL_DIR>` — Path to the exported Qwen3-Omni, LFM3-Omni or MiniCPM-o OpenVINO model directory.
 - `<IMAGE_FILE_OR_DIR>` — Path to an input image or a directory of images for visual context.
 - `<VIDEO_FILE>` — Path to an input video file.
 - `--audio AUDIO_WAV` — Path to an input audio file (16kHz mono WAV). Repeat the flag to pass several; refer to them in a question as `<ov_genai_audio_0>`, `<ov_genai_audio_1>`, and so on.
@@ -91,7 +92,7 @@ talker_speech_config.return_audio = True  # Enable speech synthesis
 talker_speech_config.speaker = "Cherry"   # Select a Qwen3-Omni voice (optional)
 ```
 
-The sample passes a `speech_streamer` to `generate()`, which receives each audio chunk as soon as it is produced and appends it to the WAV file. With `text_config.stream_text2speech = True` the first Qwen3-Omni chunk arrives while the text is still being generated; LFM3-Omni decodes speech together with the text, so the flag changes nothing for it. The whole waveform is also returned in `OmniDecodedResults.speech_result.waveforms`.
+The sample passes a `speech_streamer` to `generate()`, which receives each audio chunk as soon as it is produced and appends it to the WAV file. With `text_config.stream_text2speech = True` the first Qwen3-Omni chunk arrives while the text is still being generated; LFM3-Omni decodes speech together with the text, so the flag changes nothing for it. MiniCPM-o speaks after the answer is complete and has one voice, so leave `speaker` empty. The whole waveform is also returned in `OmniDecodedResults.speech_result.waveforms`.
 
 Available voices vary by checkpoint. MoE models typically expose `"Ethan"`, `"Chelsie"`, `"Aiden"`, `"Cherry"`. Check `talker_config.speaker_id` in the model's `config.json` for the full list. Leaving `speaker` empty selects the default voice. LFM3-Omni has no speaker selection: describe the voice in the system prompt. Set `talker_speech_config.return_audio = False` and `text_config.stream_text2speech = False` for text-only responses.
 

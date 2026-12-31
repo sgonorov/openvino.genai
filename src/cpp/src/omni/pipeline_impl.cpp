@@ -176,6 +176,18 @@ OmniPipeline::OmniPipelineImpl::OmniPipelineImpl(const std::shared_ptr<VLMPipeli
     OPENVINO_ASSERT(m_vlm, "OmniPipeline: VLM pointer is null");
     OPENVINO_ASSERT(m_talker, "OmniPipeline: talker pointer is null");
     assert_omni_capable();
+    if (const auto concrete = std::dynamic_pointer_cast<Talker>(m_talker)) {
+        m_talker_waits_for_answer = !concrete->supports_text_streaming();
+    }
+}
+
+GenerationConfig OmniPipeline::OmniPipelineImpl::talker_text_config(const GenerationConfig& text_config) const {
+    GenerationConfig config = text_config;
+    // Like a model which decodes speech in its language model stream, such a talker ignores the flag.
+    if (m_talker_waits_for_answer) {
+        config.stream_text2speech = false;
+    }
+    return config;
 }
 
 OmniPipeline::OmniPipelineImpl::OmniPipelineImpl(const std::shared_ptr<VLMPipelineBase>& vlm) : m_vlm{vlm} {
@@ -219,8 +231,10 @@ void OmniPipeline::OmniPipelineImpl::validate_request(const GenerationConfig& te
                         "OmniPipeline: videos_metadata size (", videos_metadata.size(),
                         ") must match videos size (", videos.size(), ") or be empty");
         // Checked before the VLM runs, so a request the talker rejects does not stream its text answer first.
-        if (talker_speech_config.return_audio && m_talker) {
-            reject_in_stream_speech_fields(talker_speech_config);
+        if (talker_speech_config.return_audio) {
+            if (const auto talker = std::dynamic_pointer_cast<Talker>(m_talker)) {
+                talker->validate_speech_config(talker_speech_config);
+            }
         }
     } catch (...) {
         // OmniSpeechStreamerBase promises end() also for a call that fails before any speech is decoded.
@@ -234,13 +248,14 @@ void OmniPipeline::OmniPipelineImpl::validate_request(const GenerationConfig& te
 void OmniPipeline::OmniPipelineImpl::assert_omni_capable() const {
     OPENVINO_ASSERT(
         m_vlm->is_audio_output_enabled(),
-        "OmniPipeline(vlm, talker) requires a Qwen3-Omni model with audio output enabled (config.json: "
-        "enable_audio_output=true). LFM3-Omni has no separate talker: use OmniPipeline(models_path, device, properties).");
+        "OmniPipeline(vlm, talker) requires a model with audio output: Qwen3-Omni (config.json: "
+        "enable_audio_output=true) or a MiniCPM-o export with speech models (config.json: speech_config). "
+        "LFM3-Omni has no separate talker: use OmniPipeline(models_path, device, properties).");
     OPENVINO_ASSERT(
         m_vlm->supports_hidden_states_collection(),
         "OmniPipeline speech output requires the continuous-batching backend, but the loaded VLM uses the SDPA "
         "fallback path. Load the model with attention_backend=PA on a CPU or GPU device (NPU is not supported "
-        "for Qwen3-Omni speech output).");
+        "for speech output).");
 }
 
 OmniDecodedResults OmniPipeline::OmniPipelineImpl::generate(const std::string& prompt,
@@ -261,7 +276,8 @@ OmniDecodedResults OmniPipeline::OmniPipelineImpl::generate(const std::string& p
             },
             images, videos, videos_metadata, audios, text_config, talker_speech_config, streamer, speech_streamer);
     }
-    return generate_impl(m_vlm, m_talker, prompt, images, videos, videos_metadata, audios, text_config,
+    return generate_impl(m_vlm, m_talker, prompt, images, videos, videos_metadata, audios,
+                         talker_text_config(text_config),
                          talker_speech_config, streamer, speech_streamer);
 }
 
@@ -286,7 +302,8 @@ OmniDecodedResults OmniPipeline::OmniPipelineImpl::generate(const ChatHistory& h
     // The history reaches the VLM as a history: applying the chat template here and routing the
     // resulting string through the prompt overload would place image and audio tags outside the
     // user message and change the Thinker output.
-    return generate_impl(m_vlm, m_talker, history, images, videos, videos_metadata, audios, text_config,
+    return generate_impl(m_vlm, m_talker, history, images, videos, videos_metadata, audios,
+                         talker_text_config(text_config),
                          talker_speech_config, streamer, speech_streamer);
 }
 

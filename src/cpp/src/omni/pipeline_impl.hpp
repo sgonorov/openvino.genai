@@ -75,6 +75,9 @@ private:
     /// @brief Reject non-Omni-capable models early, before any inference work.
     void assert_omni_capable() const;
 
+    /// @brief The text config of a request, without the streaming the talker does not support.
+    GenerationConfig talker_text_config(const GenerationConfig& text_config) const;
+
     /// @brief Validate a generate() request before any inference; a rejected request ends the speech streamer.
     void validate_request(const GenerationConfig& text_config,
                           const OmniTalkerSpeechConfig& talker_speech_config,
@@ -97,6 +100,7 @@ private:
     std::shared_ptr<VLMPipelineBase> m_vlm;
     /// Null when the VLM decodes speech in its language model stream (LFM3-Omni).
     std::shared_ptr<TalkerBase> m_talker;
+    bool m_talker_waits_for_answer = false;
     OmniTalkerSpeechConfig m_default_talker_speech_config;
 };
 

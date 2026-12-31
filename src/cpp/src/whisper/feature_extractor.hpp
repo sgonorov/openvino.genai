@@ -36,6 +36,13 @@ struct WhisperFeatures {
     std::vector<float> get_data_with_offset(const size_t frame_offset, const size_t min_frames);
 };
 
+/// @brief Slaney mel filter bank (librosa default), indexed [frequency_bin][mel_filter].
+std::vector<std::vector<float>> mel_filter_bank(const int64_t num_frequency_bins,
+                                                const int64_t num_mel_filters,
+                                                const int64_t sampling_rate,
+                                                const float min_frequency = 0.0f,
+                                                const float max_frequency = 8000.0f);
+
 class WhisperFeatureExtractor {
 public:
     size_t feature_size = 80;

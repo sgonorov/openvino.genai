@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <string_view>
+
 #include <algorithm>
 #include <cstddef>
 #include <regex>
@@ -131,6 +133,17 @@ ov::Tensor build_inputs_embeds_from_text_and_visual_chunks(
                     ".");
     return inputs_embeds;
 }
+
+/// @brief Replace every native audio tag with begin_tag + pad_tag * num_audio_tokens + end_tag. Tag k gets the
+/// length of audios[audios_sequence[k] - base_audio_id].
+void expand_audio_tags(std::string& prompt,
+                       const std::string& native_tag,
+                       std::string_view begin_tag,
+                       std::string_view pad_tag,
+                       std::string_view end_tag,
+                       const std::vector<EncodedAudio>& audios,
+                       const std::vector<size_t>& audios_sequence,
+                       size_t base_audio_id);
 
 /// @brief Copy each audio's features into its own placeholder run. Binds run k to
 /// audios[audios_sequence[k]], so out-of-order tags still place the right audio.

@@ -14,11 +14,19 @@ class NativeExporter:
     TASKS: tuple[str, ...]
     # The transformers version the model is exported with, provided by a uv overlay when not installed.
     TRANSFORMERS_VERSION: str
+    # Other packages the export needs, e.g. the ones with the modeling code of a submodel. Provided like
+    # TRANSFORMERS_VERSION by the uv overlay when not installed.
+    EXTRA_REQUIREMENTS: tuple[str, ...] = ()
     # Whether the modeling code is only available as remote code in the model repository.
     REQUIRES_REMOTE_CODE: bool = False
 
     def __init__(self, args: Namespace):
         self.args = args
+
+    @classmethod
+    def supports(cls, config: dict) -> bool:
+        """Whether the checkpoint with this config.json is exported natively, otherwise optimum-intel exports it."""
+        return True
 
     @classmethod
     def validate_args(cls, args: Namespace) -> None:

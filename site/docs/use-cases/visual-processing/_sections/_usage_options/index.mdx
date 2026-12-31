@@ -84,6 +84,7 @@ tags (`<ov_genai_image_i>` and `<ov_genai_video_i>`) to distinguish media in mix
 
 1. Qwen3-Omni: `<|audio_start|><|audio_pad|><|audio_end|>`
 2. LFM3-Omni: `<|vision_start|><|audio|><|vision_end|>`
+3. MiniCPM-o 4.5: `<audio>./</audio>`
 
 #### Qwen3-Omni Notes
 
@@ -102,6 +103,17 @@ accounting is correct and nothing raises, but generation quality may differ from
 implementation. If you need that combination, compare against `transformers` on your own data
 before relying on it.
 :::
+
+#### MiniCPM-o 4.5 Notes {#minicpm-o-4-5-notes}
+
+Speech output goes through `OmniPipeline` with the continuous batching backend. A separate TTS model and vocoder turn the
+finished answer into 24 kHz speech:
+
+- `max_new_tokens` of `OmniTalkerSpeechConfig` counts audio codes, 25 per second of speech. The default is 2048.
+- `talker_temperature`, `talker_top_k` and `talker_repetition_penalty` control the TTS sampling. `talker_top_k=1` is greedy search.
+- The model speaks with the voice shipped with it: `speaker` and the `cp_*` fields must not be set.
+- The speech streamer receives chunks of `audio_chunk_frames` codes after the whole answer is synthesized.
+  `audio_chunk_left_context_frames` and `GenerationConfig.stream_text2speech` have no effect.
 
 #### LFM3-Omni Notes {#lfm3-omni-notes}
 
@@ -320,7 +332,7 @@ The flag requires `return_audio` and works with the continuous batching backend 
 
 When streaming, the speech streamer is called from the talker's thread and can run concurrently with the text streamer.
 
-The flag has no effect on LFM3-Omni: it has no talker and decodes speech together with the text.
+The flag has no effect on LFM3-Omni, which has no talker and decodes speech together with the text, nor on MiniCPM-o, whose talker speaks after the answer is complete.
 
 <LanguageTabs>
     <TabItemPython>
